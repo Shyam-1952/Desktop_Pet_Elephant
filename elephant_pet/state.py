@@ -65,6 +65,12 @@ from .constants import (
     VALID_MOODS,
     WALK_LEG_SWING,
     WALK_SOUND_INTERVAL_FRAMES,
+    XP_BREAK,
+    XP_FEED,
+    XP_FETCH,
+    XP_FOCUS,
+    XP_PLAY,
+    XP_WATER,
     YAWN_TICKS,
 )
 from .focus import FocusTimer
@@ -98,6 +104,7 @@ class PetState:
         focus: Optional[FocusTimer] = None,
         rng: Optional[random.Random] = None,
         hour_fn: Optional[Callable[[], int]] = None,
+        date_fn: Optional[Callable[[], datetime.date]] = None,
     ) -> None:
         self.config = config
         self.geometry = geometry
@@ -110,6 +117,7 @@ class PetState:
         self.focus = focus or FocusTimer()
         self._rng = rng or random.Random()
         self._hour_fn = hour_fn or (lambda: datetime.datetime.now().hour)
+        self._date_fn = date_fn or datetime.date.today
 
         # Position & patrol
         self.walk_waypoints = self.geometry.compute_waypoints(
@@ -131,9 +139,14 @@ class PetState:
         self.facing_scale = -1.0  # Smooth horizontal turn easing (-1..+1)
         self.state = STATE_STAND
         self.auto_walking = False
+        self.follow_mouse = False
+        self.cursor_screen_pos: Optional[tuple[float, float]] = None
+        self.fetch_target: Optional[tuple[float, float]] = None
         self.one_shot_target: Optional[tuple[float, float]] = None
         self.walk_index = 0
         self.dragging = False
+        self.auto_slept_by_idle = False
+        self.music_bobbing = False
 
         # Animation clocks & physics
         self.frame = 0
@@ -196,8 +209,10 @@ class PetState:
         self.confetti: list[dict[str, float | tuple[float, float, float]]] = []
 
     def active_outfit(self) -> str:
-        """Resolve which cosmetic accessory to draw (supports 'auto' mode)."""
+        """Resolve which cosmetic accessory to draw (supports 'auto' & seasonal modes)."""
         if self.config.outfit != OUTFIT_AUTO:
+            if not self.config.is_outfit_unlocked(self.config.outfit):
+                return "none"
             return self.config.outfit
         if self.state == STATE_SLEEP:
             return "nightcap"
@@ -205,9 +220,94 @@ class PetState:
             return "glasses"
         if self.config.water_count_today >= self.config.daily_water_goal:
             return "party"
+        if self.config.seasonal_outfits:
+            today = self._date_fn()
+            if today.month == 12:
+                return "santa"
+            if today.month == 10:
+                return "witch"
         if self.time_period == TIME_MORNING:
             return "flower"
         return "none"
+
+    def award_xp(self, amount: int) -> bool:
+        """Grant friendship XP and celebrate level-ups with confetti."""
+        new_lv, leveled = self.config.add_xp(amount)
+        if leveled:
+            self.spawn_confetti(28)
+            self.spawn_sparkles(10)
+            self.sound.play("focus_done")
+            self.start_reaction("happy", f"Level {new_lv}!")
+        return leveled
+
+    def update_environment(self, idle_ms: Optional[int], music_playing: bool) -> None:
+        """Apply desktop idle auto-sleep and MPRIS music-vibe state."""
+        self.music_bobbing = bool(
+            self.config.music_vibe_enabled
+            and music_playing
+            and self.state != STATE_SLEEP
+            and not self.focus.is_focusing
+        )
+
+        if not self.config.auto_sleep_enabled or idle_ms is None:
+            return
+        threshold_ms = max(1, int(self.config.auto_sleep_min)) * 60_000
+        if (
+            idle_ms >= threshold_ms
+            and self.state != STATE_SLEEP
+            and not self.focus.is_focusing
+            and not self.dragging
+            and self.action is None
+        ):
+            self.auto_slept_by_idle = True
+            self.sleep()
+        elif self.auto_slept_by_idle and self.state == STATE_SLEEP and idle_ms < 5_000:
+            self.auto_slept_by_idle = False
+            self.wake_up()
+            self.start_reaction("happy", "Welcome back!")
+            if self._date_fn().month == 2 and self._date_fn().day == 14:
+                self.spawn_hearts(5)
+
+    def set_follow_mouse(self, enabled: bool) -> None:
+        self.follow_mouse = bool(enabled)
+        if self.follow_mouse:
+            self.auto_walking = False
+            self.one_shot_target = None
+            self.fetch_target = None
+            self.auto_slept_by_idle = False
+            if self.state == STATE_SLEEP:
+                self.wake_up()
+            self.sound.play("start")
+
+    def set_cursor_target(self, px: float, py: float) -> None:
+        self.cursor_screen_pos = (px, py)
+
+    def start_fetch(self, ball_cx: float, ball_cy: float) -> None:
+        if self.state == STATE_SLEEP:
+            self.wake_up()
+        self.auto_walking = False
+        self.follow_mouse = False
+        self.auto_slept_by_idle = False
+        tx = ball_cx - self.geometry.origin_x
+        ty = ball_cy - (self.geometry.origin_y + 38.0 * self.geometry.scale)
+        self.fetch_target = self.geometry.clamp_to_screen(
+            tx, ty, self.screen_w, self.screen_h, self.screen_x, self.screen_y
+        )
+        self.one_shot_target = None
+        self.state = STATE_WALK
+        self.sound.play("toy")
+
+    def finish_fetch(self) -> None:
+        self.fetch_target = None
+        self.walk_stop_phase = self.leg_phase
+        self.state = STATE_STAND
+        self.set_mood(MOOD_EXCITED, 240)
+        self.impulse_squash(0.90, 1.14)
+        self.spawn_sparkles(8)
+        self.sound.play("toy")
+        self.award_xp(XP_FETCH)
+        if self.reaction is None:
+            self.start_reaction("happy", "Got it!")
 
     def _next_blink_interval(self) -> int:
         if getattr(self, "mood", MOOD_NEUTRAL) == MOOD_SLEEPY:
@@ -273,7 +373,10 @@ class PetState:
     def start_walk(self) -> None:
         self.sound.play("start")
         self.auto_walking = True
+        self.follow_mouse = False
+        self.fetch_target = None
         self.one_shot_target = None
+        self.auto_slept_by_idle = False
         if self.state != STATE_WALK:
             self.leg_phase = 0.0
         self.walk_stop_phase = 0.0
@@ -302,7 +405,10 @@ class PetState:
 
     def stand(self) -> None:
         self.auto_walking = False
+        self.follow_mouse = False
+        self.fetch_target = None
         self.one_shot_target = None
+        self.auto_slept_by_idle = False
         self._reset_idle_timer()
         self.walk_stop_phase = self.leg_phase if self.state == STATE_WALK else 0.0
         self.state = STATE_STAND
@@ -312,7 +418,10 @@ class PetState:
     def sit(self) -> None:
         self.sound.play("stop")
         self.auto_walking = False
+        self.follow_mouse = False
+        self.fetch_target = None
         self.one_shot_target = None
+        self.auto_slept_by_idle = False
         self._reset_idle_timer()
         self.walk_stop_phase = 0.0
         self.leg_phase = 0.0
@@ -322,6 +431,8 @@ class PetState:
     def sleep(self) -> None:
         self.sound.play("sleep")
         self.auto_walking = False
+        self.follow_mouse = False
+        self.fetch_target = None
         self.one_shot_target = None
         self.last_idle_reaction_type = None
         self._reset_idle_timer()
@@ -353,6 +464,9 @@ class PetState:
     def go_home(self) -> None:
         self.sound.play("home")
         self.auto_walking = False
+        self.follow_mouse = False
+        self.fetch_target = None
+        self.auto_slept_by_idle = False
         self.walk_waypoints = self.geometry.compute_waypoints(
             self.screen_w, self.screen_h, screen_x=self.screen_x, screen_y=self.screen_y
         )
@@ -455,7 +569,8 @@ class PetState:
         self.auto_walking = False
         self.one_shot_target = None
         self._reset_idle_timer()
-        self.sound.play("click")
+        self.sound.play("eat")
+        self.award_xp(XP_FEED)
         return True
 
     def toss_toy(self, toy_type: str = "ball") -> bool:
@@ -478,6 +593,7 @@ class PetState:
         self.set_mood(MOOD_EXCITED, 180)
         self.impulse_squash(0.94, 1.07)
         self.sound.play("toy")
+        self.award_xp(XP_PLAY)
         return True
 
     def trigger_action(self, name: str, ticks: Optional[int] = None) -> bool:
@@ -500,6 +616,8 @@ class PetState:
         self._reset_idle_timer()
         if name in ("spray", "trumpet", "wave", "flap", "reminder", "dance", "yawn", "bubbles"):
             self.sound.play(name)
+        if name in ("dance", "bubbles", "spray", "trumpet", "wave", "flap"):
+            self.award_xp(XP_PLAY)
         return True
 
     def start_reaction(self, reaction: str, text: Optional[str] = None) -> None:
@@ -559,6 +677,7 @@ class PetState:
             self.start_reaction("happy", "Nice stretch!")
             self.spawn_sparkles(6)
             self.sound.play("click")
+            self.award_xp(XP_BREAK)
         else:
             self.confirm_drank_water()
 
@@ -571,9 +690,10 @@ class PetState:
         self.spawn_sparkles(10 if hit_goal else 6)
         if hit_goal:
             self.spawn_confetti(24)
-            self.sound.play("trumpet")
+            self.sound.play("focus_done")
         else:
             self.sound.play("click")
+        self.award_xp(XP_WATER)
         return (count, goal, hit_goal)
 
     def snooze_water_reminder(self) -> int:
@@ -719,17 +839,21 @@ class PetState:
         finished_mode = self.focus.poll_completed()
         if finished_mode is not None:
             if finished_mode == FocusTimer.MODE_FOCUS:
-                self.sound.play("trumpet")
+                self.sound.play("focus_done")
                 self.spawn_confetti(24)
                 self.spawn_sparkles(10)
                 self.set_mood(MOOD_EXCITED, 360)
                 self.start_reaction("happy", "Focus done! Break?")
                 self.reminders.send_notification("Focus complete!", "Nice work! Time for a short break.")
+                self.award_xp(XP_FOCUS)
             else:
                 self.sound.play("wake")
                 self.spawn_sparkles(6)
                 self.start_reaction("happy", "Break over!")
                 self.reminders.send_notification("Break over!", "Ready for your next focus session?")
+
+        if self.music_bobbing and self.frame % 48 == 0 and len(self.notes) < 3:
+            self._spawn_note()
 
         # Scheduled water & break reminders
         busy = self.action is not None or self.reaction is not None or self.dragging
@@ -898,12 +1022,43 @@ class PetState:
                 self.walk_stop_phase = 0.0
                 self.leg_phase = 0.0
 
-        # Patrol / Go Home walking
+        # Follow-mouse cursor chasing
+        if self.follow_mouse and not self.dragging and self.cursor_screen_pos is not None:
+            cx, cy = self.cursor_screen_pos
+            tx, ty = self.geometry.clamp_to_screen(
+                cx - self.geometry.origin_x,
+                cy - self.geometry.origin_y,
+                self.screen_w,
+                self.screen_h,
+                self.screen_x,
+                self.screen_y,
+            )
+            dist = math.hypot(tx - self.x, ty - self.y)
+            stop_dist = 42.0 * self.geometry.scale
+            if dist > stop_dist:
+                if self.state != STATE_WALK:
+                    self.state = STATE_WALK
+                follow_speed = max(1.6, self.config.walk_speed * 2.2)
+                self.leg_phase += WALK_LEG_SWING * 1.4
+                self.x += follow_speed * (tx - self.x) / dist
+                self.y += follow_speed * (ty - self.y) / dist
+                self._face_toward(tx - self.x, ty - self.y)
+                moved = True
+                self._step_particles()
+                return moved
+            elif self.state == STATE_WALK:
+                self.walk_stop_phase = self.leg_phase
+                self.state = STATE_STAND
+
+        # Patrol / Go Home / Fetch walking
         if self.state == STATE_WALK and not self.dragging:
-            speed = self.config.walk_speed
-            self.leg_phase += WALK_LEG_SWING * max(0.5, min(2.0, speed / 0.65))
+            is_fetch = self.fetch_target is not None
+            speed = max(2.2, self.config.walk_speed * 3.0) if is_fetch else self.config.walk_speed
+            self.leg_phase += WALK_LEG_SWING * (1.8 if is_fetch else max(0.5, min(2.0, speed / 0.65)))
             target: Optional[tuple[float, float]] = None
-            if self.one_shot_target is not None:
+            if is_fetch:
+                target = self.fetch_target
+            elif self.one_shot_target is not None:
                 target = self.one_shot_target
             elif self.auto_walking and self.walk_waypoints:
                 target = self.walk_waypoints[self.walk_index]
@@ -915,7 +1070,9 @@ class PetState:
                 if dist <= speed:
                     self.x, self.y = target
                     moved = True
-                    if self.one_shot_target is not None:
+                    if is_fetch:
+                        self.finish_fetch()
+                    elif self.one_shot_target is not None:
                         self.one_shot_target = None
                         self.walk_stop_phase = self.leg_phase
                         self.state = STATE_STAND

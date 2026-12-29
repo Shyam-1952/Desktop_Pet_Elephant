@@ -30,6 +30,7 @@ from .constants import (
     STATE_WALK,
     SURPRISE_BOUNCE_AMOUNT,
     TAIL_WALK_SWING,
+    TIME_NIGHT,
     TOENAIL,
     TRUNK_IDLE_SWING,
     TRUNK_WALK_SWING,
@@ -260,6 +261,8 @@ class ElephantRenderer:
             self._draw_trunk(cr, pal, pet, head_y, sleeping=True)
             self._draw_face(cr, pal, pet, head_y, shake_x=0.0, sleeping=True)
             self._draw_outfit(cr, outfit, 18.0, head_y, sleeping=True)
+            if pet.time_period == TIME_NIGHT:
+                self._draw_night_ambience(cr, pet)
             self._draw_sleep_zs(cr, pet)
         else:
             head_y = -10.0 + (SIT_HEAD_DROP if sit else 0.0)
@@ -322,6 +325,8 @@ class ElephantRenderer:
     def _compute_bob(self, pet: PetState) -> float:
         if pet.action == "dance":
             return -3.2 * abs(math.sin(pet.frame * 0.28))
+        if pet.music_bobbing and pet.action is None and pet.state in (STATE_STAND, STATE_SIT):
+            return -1.0 * abs(math.sin(pet.frame * 0.24))
         if pet.state == STATE_WALK:
             return WALK_BODY_BOB * math.sin(pet.leg_phase * 2.0)
         if pet.state == STATE_STAND and pet.walk_stop_phase != 0.0:
@@ -354,6 +359,8 @@ class ElephantRenderer:
             return 14.0 * math.sin(pet.frame * 0.65)
         if pet.reaction == "ear_tickled":
             return 13.0 * math.sin(pet.frame * 0.58)
+        if pet.music_bobbing and pet.action is None and pet.state in (STATE_STAND, STATE_SIT):
+            return 8.5 * math.sin(pet.frame * 0.24)
         if pet.state == STATE_STAND and pet.idle_reaction_type == "ear" and pet.idle_reaction_ticks > 0:
             return EAR_IDLE_FLAP * 1.35 * math.sin(pet.frame * 0.25)
         if pet.state == STATE_WALK:
@@ -869,6 +876,132 @@ class ElephantRenderer:
             cr.fill()
             cr.new_path()
             cr.arc(nx - 18.0, ny + 3.5, 3.0, 0, 2 * math.pi)
+            cr.fill()
+        elif outfit == "scarf":
+            sy = head_y + 16.0
+            cr.set_source_rgb(0.86, 0.24, 0.30)
+            _rounded_rect_path(cr, head_x - 16.0, sy, 26.0, 6.2, 3.0)
+            cr.fill()
+            cr.set_source_rgb(0.99, 0.94, 0.88)
+            for ox in (-9.0, 0.0):
+                cr.rectangle(head_x + ox, sy + 1.0, 2.6, 4.2)
+                cr.fill()
+            cr.set_source_rgb(0.86, 0.24, 0.30)
+            _rounded_rect_path(cr, head_x - 11.0, sy + 4.5, 5.2, 11.0, 2.0)
+            cr.fill()
+        elif outfit == "leaf":
+            lx, ly = head_x + 1.0, head_y - 16.5
+            cr.set_source_rgb(0.28, 0.56, 0.22)
+            cr.set_line_width(1.6)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.new_path()
+            cr.move_to(lx, ly + 1.0)
+            cr.line_to(lx, ly - 5.5)
+            cr.stroke()
+            cr.set_source_rgb(0.32, 0.76, 0.34)
+            for sx in (-1, 1):
+                cr.save()
+                cr.translate(lx + sx * 4.5, ly - 6.0)
+                cr.rotate(math.radians(sx * -28))
+                cr.scale(1.3, 0.7)
+                cr.new_path()
+                cr.arc(0, 0, 4.0, 0, 2 * math.pi)
+                cr.fill()
+                cr.restore()
+        elif outfit == "crown":
+            cx, cy = head_x + 1.0, head_y - 15.0
+            cr.set_source_rgb(0.98, 0.78, 0.16)
+            cr.new_path()
+            cr.move_to(cx - 8.5, cy + 1.0)
+            cr.line_to(cx - 9.5, cy - 8.5)
+            cr.line_to(cx - 4.0, cy - 3.5)
+            cr.line_to(cx, cy - 11.0)
+            cr.line_to(cx + 4.0, cy - 3.5)
+            cr.line_to(cx + 9.5, cy - 8.5)
+            cr.line_to(cx + 8.5, cy + 1.0)
+            cr.close_path()
+            cr.fill()
+            for jx, col in ((-4.5, (0.95, 0.24, 0.36)), (0.0, (0.28, 0.70, 0.98)), (4.5, (0.95, 0.24, 0.36))):
+                cr.set_source_rgb(*col)
+                cr.new_path()
+                cr.arc(cx + jx, cy - 1.8, 1.3, 0, 2 * math.pi)
+                cr.fill()
+        elif outfit == "wizard":
+            wx, wy = head_x, head_y - 14.5
+            cr.set_source_rgb(0.24, 0.20, 0.56)
+            _rounded_rect_path(cr, wx - 14.5, wy - 1.0, 29.0, 3.8, 1.9)
+            cr.fill()
+            cr.new_path()
+            cr.move_to(wx - 9.5, wy)
+            cr.curve_to(wx - 7.0, wy - 11.0, wx + 2.0, wy - 20.0, wx + 4.5, wy - 22.0)
+            cr.curve_to(wx + 6.0, wy - 13.0, wx + 8.5, wy - 5.0, wx + 9.5, wy)
+            cr.close_path()
+            cr.fill()
+            cr.set_source_rgb(0.99, 0.86, 0.28)
+            cr.new_path()
+            cr.arc(wx + 1.0, wy - 8.0, 1.6, 0, 2 * math.pi)
+            cr.arc(wx - 3.0, wy - 13.0, 1.1, 0, 2 * math.pi)
+            cr.fill()
+        elif outfit == "santa":
+            sx, sy = head_x - 0.5, head_y - 14.5
+            cr.set_source_rgb(0.86, 0.16, 0.20)
+            cr.new_path()
+            cr.move_to(sx - 11.0, sy + 2.0)
+            cr.curve_to(sx - 9.0, sy - 14.0, sx + 3.0, sy - 16.0, sx + 11.0, sy + 2.0)
+            cr.close_path()
+            cr.fill()
+            cr.new_path()
+            cr.move_to(sx - 2.0, sy - 10.0)
+            cr.curve_to(sx - 15.0, sy - 12.0, sx - 18.0, sy - 4.0, sx - 16.0, sy + 3.0)
+            cr.line_to(sx - 10.0, sy - 3.0)
+            cr.close_path()
+            cr.fill()
+            cr.set_source_rgb(0.98, 0.98, 0.99)
+            _rounded_rect_path(cr, sx - 12.2, sy + 0.0, 24.4, 4.6, 2.3)
+            cr.fill()
+            cr.new_path()
+            cr.arc(sx - 16.5, sy + 3.2, 3.0, 0, 2 * math.pi)
+            cr.fill()
+        elif outfit == "witch":
+            wx, wy = head_x, head_y - 14.5
+            cr.set_source_rgb(0.22, 0.14, 0.28)
+            _rounded_rect_path(cr, wx - 14.5, wy - 1.0, 29.0, 3.8, 1.9)
+            cr.fill()
+            cr.new_path()
+            cr.move_to(wx - 9.0, wy)
+            cr.line_to(wx - 2.0, wy - 19.0)
+            cr.line_to(wx + 9.0, wy)
+            cr.close_path()
+            cr.fill()
+            cr.set_source_rgb(0.96, 0.56, 0.12)
+            cr.rectangle(wx - 6.8, wy - 4.2, 13.8, 2.8)
+            cr.fill()
+        cr.restore()
+
+    def _draw_night_ambience(self, cr: cairo.Context, pet: PetState) -> None:
+        """Soft glowing crescent moon and twinkling stars while sleeping at night."""
+        twinkle = 0.55 + 0.45 * math.sin(pet.frame * 0.12)
+        cr.save()
+        if pet.facing_scale < 0:
+            cr.scale(-1.0, 1.0)
+        mx = -30.0 if pet.facing_scale < 0 else 30.0
+        my = -42.0
+        cr.push_group()
+        cr.set_source_rgba(1.0, 0.93, 0.58, 0.88)
+        cr.new_path()
+        cr.arc(mx, my, 6.2, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_operator(cairo.OPERATOR_DEST_OUT)
+        cr.new_path()
+        cr.arc(mx + 2.8, my - 1.6, 5.4, 0, 2 * math.pi)
+        cr.fill()
+        cr.pop_group_to_source()
+        cr.paint()
+
+        for ox, oy, r in ((-10.0, -4.0, 1.3), (10.0, -8.0, 1.1), (6.0, 8.0, 0.9)):
+            cr.set_source_rgba(1.0, 0.96, 0.72, twinkle * 0.85)
+            cr.new_path()
+            cr.arc(mx + ox, my + oy, r, 0, 2 * math.pi)
             cr.fill()
         cr.restore()
 

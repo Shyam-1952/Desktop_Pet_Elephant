@@ -1,22 +1,27 @@
-# Desktop Baby Elephant for Ubuntu (v3.0)
+# Desktop Baby Elephant for Ubuntu (v4.0)
 
 A modular, sculpted-2D desktop baby elephant companion built with Python, GTK3, and Cairo — zero sprites, zero GPU pipeline, zero focus stealing.
 
 ## Highlights
 
-- **Non-intrusive windowing:** Uses X11 override-redirect (`Gtk.WindowType.POPUP`) so GNOME/Mutter excludes it from `_NET_CLIENT_LIST_STACKING` and focus-stealing prevention. Optional `GtkLayerShell` support activates automatically on Wayland when installed.
-- **Themes & outfits:** 5 sculpted palettes (**Classic Gray**, **Pastel Pink**, **Sky Blue**, **Mint Fresh**, **Honey Gold**) and outfits (**Auto**, **Flower Crown**, **Sunglasses**, **Party Hat**, **Ribbon Bow** — auto mode also adds a cozy nightcap when sleeping and tiny reading glasses during Focus sessions).
-- **Rich animations & toys:** Smooth horizontal turn easing, squash & stretch, trunk reach + chewing cheeks when feeding, **Dance**, **Yawn & Stretch**, **Blow Bubbles**, **Toss Ball / Peanut** with bouncing physics, dust puffs, floating musical notes, sparkles, confetti bursts, and cascading `Zzz`s.
+- **Non-intrusive windowing:** Runs as an X11 override-redirect (`Gtk.WindowType.POPUP`) window so GNOME/Mutter excludes it from `_NET_CLIENT_LIST_STACKING` and focus-stealing prevention. Optional `GtkLayerShell` support activates automatically on Wayland when installed.
+- **Single-instance lock & native cursors:** `fcntl.flock` prevents duplicate elephants if autostart + manual run overlap; pointer hand on buttons, open/grabbing hand when hovering or dragging.
+- **Themes, outfits, XP & seasons:**
+  - 5 sculpted palettes (**Classic Gray**, **Pastel Pink**, **Sky Blue**, **Mint Fresh**, **Honey Gold**).
+  - Friendship **XP & levels** (`1`–`10`) unlock bonus outfits (**Cozy Scarf**, **Sprout Leaf**, **Royal Crown**, **Wizard Hat**), plus **Flower Crown**, **Sunglasses**, **Party Hat**, **Ribbon Bow**, **Auto** (cozy **nightcap** + glowing **moon & stars** at night, reading **glasses** during Focus), and seasonal **Santa** (Dec) / **Witch** (Oct) hats.
+- **Playful physics & gestures:**
+  - **Cross-Screen Fetch!** launches a bouncing ball across the entire active monitor — the elephant runs over to catch it.
+  - **Follow Mouse** mode gently trots toward your cursor.
+  - Smooth horizontal turn easing, trunk reach + shrinking food + chewing cheeks, **Dance!**, **Yawn & Stretch**, **Blow Bubbles**, **Toss Ball/Peanut**, confetti bursts, sparkles, dust puffs, and cascading `Zzz`s.
+- **17 bundled `.wav` sounds:** Dedicated synthesized effects for `eat`, `bubbles`, `yawn`, `focus_done`, and `dance` alongside the original 12 sounds.
+- **Desktop awareness:**
+  - **Auto-sleep on idle** via Mutter `IdleMonitor` (or `xprintidle`) with `"Welcome back!"` wake-up.
+  - **Music vibe mode** via `playerctl` / MPRIS — subtle head & ear bob while media plays.
 - **Wellness & Focus Timer:**
-  - Clickable inline **water reminder** bubble (`Drank ✓` / `Later`) with **daily streaks**, a **7-day Cairo bar chart** in Preferences, and automatic midnight rollover.
-  - Optional **stretch / eye-break** reminders and **quiet hours** (supports overnight ranges like `22 → 8`).
-  - Built-in **Focus / Pomodoro timer** (`25 min` / `50 min` / `5 min break`) with a compact progress ring above the elephant and celebratory confetti on completion.
-- **Full Preferences & system integration:**
-  - Tabbed **Preferences…** dialog saved atomically to `~/.config/desktop-pet-elephant/config.json`.
-  - **Multi-monitor** selector (Primary, individual monitors, or patrol across All Monitors).
-  - **Autostart toggle** (automatically migrates legacy `python3.desktop` entries).
-  - Optional **system tray icon** when `gir1.2-ayatanaappindicator3-0.1` is installed.
-  - **`F9`** screenshot hide/show toggle + optional auto-hide on **Print Screen**.
+  - Clickable inline **water** (`Drank ✓` / `Later`) and **stretch/eye-break** (`Done ✓` / `Later`) bubbles with customizable messages, **quiet hours**, **daily streaks**, a **7-day Cairo bar chart**, **Weekly Summary**, and **CSV export**.
+  - Built-in **Focus / Pomodoro timer** (`25m` / `50m` / `5m break`) with a compact progress ring pill and chime + confetti completion.
+- **Configurable global hotkeys** (in Preferences): `F9` Hide/Show, `F10` Log Water, `F8` Focus Timer, `F7` Cross-Screen Fetch, plus optional **Print Screen** auto-hide.
+- **Multi-monitor, autostart & optional tray:** Choose Primary, a specific monitor, or All Monitors; manage autostart in Preferences; optional tray icon via `gir1.2-ayatanaappindicator3-0.1`.
 
 ## Install & run
 
@@ -26,46 +31,8 @@ chmod +x install.sh
 python3 desktop_pet.py
 ```
 
-## Context menu (right-click)
-
-- **States:** Walk / Stand / Sit / Sleep / Wake Up / Go Home
-- **Feed ▸** Apple / Banana / Carrot
-- **Play & Gestures ▸** Wave Trunk / Flap Ears / Spray Water / Trumpet! / Dance! / Yawn & Stretch / Blow Bubbles / Toss Ball / Toss Peanut
-- **Focus Timer ▸** Focus 25 min / Focus 50 min / Short Break (5 min) / Stop Timer
-- **Controls:** Log Water Cup (`X / Y cups · Nd streak`), Remind me now, Pause/Resume Reminders, Mute/Unmute Sounds, Preferences…, Hide (for screenshot), Quit
-
-## Architecture
-
-```text
-desktop_pet.py                # Thin launcher shim
-elephant_pet/
-  constants.py                # Themes, outfits, states, moods, and tuning
-  config.py                   # Validated JSON config, quiet hours, 30-day history & streaks
-  geometry.py                 # Single source of truth for transforms, hitboxes, masks, patrol
-  audio.py                    # Debounced paplay audio manager with linear volume & mute
-  focus.py                    # Pure Focus / Pomodoro timer
-  reminders.py                # Water & break reminders with quiet hours and history
-  state.py                    # Pure headless pet state machine (toys, bubbles, confetti, turn easing)
-  renderer.py                 # Sculpted Cairo 2D renderer, outfits, focus pill & inline bubbles
-  monitors.py                 # Multi-monitor bounds enumeration
-  autostart.py                # XDG autostart manager (migrates legacy python3.desktop)
-  tray.py                     # Optional AyatanaAppIndicator3 / AppIndicator3 tray menu
-  wayland.py                  # Optional GtkLayerShell overlay backend
-  preferences.py              # Tabbed GTK3 Preferences dialog + 7-day Cairo hydration chart
-  app.py                      # GTK3 window shell, submenus, input handling & hotkeys
-tests/
-  test_pet.py                 # Unit tests + headless Cairo rendering verification
-sounds/                       # 12 bundled .wav sound effects
-```
-
 ## Running tests
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
-
-## Notes & troubleshooting
-
-- **X11 vs Wayland:** Works best on X11. On Wayland, install `gir1.2-gtklayershell-0.1` for overlay layering.
-- **Tray icon:** Optional — install `gir1.2-ayatanaappindicator3-0.1` to keep controls accessible while hidden with `F9`.
-- **No sound / notifications:** Ensure `pulseaudio-utils` (`paplay`) and `libnotify-bin` (`notify-send`) are installed.

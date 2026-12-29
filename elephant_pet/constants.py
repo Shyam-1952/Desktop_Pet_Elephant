@@ -1,4 +1,4 @@
-"""Constants, themes, outfits, states, moods, and animation tuning."""
+"""Constants, themes, outfits, XP unlocks, states, moods, and animation tuning."""
 
 from __future__ import annotations
 
@@ -50,8 +50,17 @@ INTERACTION_MEMORY_TICKS = 300
 INTERACTION_COOLDOWN_TICKS = 160
 TIME_CHECK_INTERVAL_TICKS = 600
 
+# XP rewards
+XP_WATER = 15
+XP_BREAK = 10
+XP_FOCUS = 30
+XP_FEED = 10
+XP_PLAY = 5
+XP_FETCH = 12
+MAX_LEVEL = 10
+
 # Reminder timing & messages
-REMINDER_DISPLAY_TICKS = 450  # 18 s inline bubble before gentle auto-dismiss
+REMINDER_DISPLAY_TICKS = 450
 REMINDER_DEFAULT_TEXT = "Time for water!"
 BREAK_MESSAGES = (
     "Blink & relax eyes!",
@@ -115,24 +124,43 @@ FOOD_TYPES = ("apple", "banana", "carrot")
 GESTURE_TYPES = ("wave", "flap", "spray", "trumpet", "dance", "yawn", "bubbles")
 TOY_TYPES = ("ball", "peanut")
 
-# Outfits
+# Outfits & unlock levels
 OUTFIT_AUTO = "auto"
 OUTFIT_NONE = "none"
 OUTFIT_FLOWER = "flower"
 OUTFIT_SUNGLASSES = "sunglasses"
 OUTFIT_PARTY = "party"
 OUTFIT_BOW = "bow"
+OUTFIT_SCARF = "scarf"
+OUTFIT_LEAF = "leaf"
+OUTFIT_CROWN = "crown"
+OUTFIT_WIZARD = "wizard"
+OUTFIT_SANTA = "santa"
+OUTFIT_WITCH = "witch"
+
 OUTFIT_LABELS = {
-    OUTFIT_AUTO: "Auto (mood & time)",
+    OUTFIT_AUTO: "Auto (mood, season & time)",
     OUTFIT_NONE: "None",
     OUTFIT_FLOWER: "Flower Crown",
     OUTFIT_SUNGLASSES: "Sunglasses",
     OUTFIT_PARTY: "Party Hat",
     OUTFIT_BOW: "Ribbon Bow",
+    OUTFIT_SCARF: "Cozy Scarf",
+    OUTFIT_LEAF: "Sprout Leaf",
+    OUTFIT_CROWN: "Royal Crown",
+    OUTFIT_WIZARD: "Wizard Hat",
+    OUTFIT_SANTA: "Santa Hat",
+    OUTFIT_WITCH: "Witch Hat",
+}
+OUTFIT_UNLOCK_LEVEL = {
+    OUTFIT_SCARF: 2,
+    OUTFIT_LEAF: 3,
+    OUTFIT_CROWN: 4,
+    OUTFIT_WIZARD: 5,
 }
 VALID_OUTFITS = tuple(OUTFIT_LABELS.keys())
 
-# Sound map
+# Dedicated sound map (all 17 .wav files in sounds/)
 SOUND_FILES = {
     "walk": "walk.wav",
     "spray": "spray.wav",
@@ -146,9 +174,11 @@ SOUND_FILES = {
     "home": "home.wav",
     "start": "start.wav",
     "stop": "stop.wav",
-    "dance": "wave.wav",
-    "yawn": "sleep.wav",
-    "bubbles": "spray.wav",
+    "eat": "eat.wav",
+    "bubbles": "bubbles.wav",
+    "yawn": "yawn.wav",
+    "focus_done": "focus_done.wav",
+    "dance": "dance.wav",
     "toy": "click.wav",
 }
 
@@ -160,17 +190,17 @@ SOUND_COOLDOWNS = {
     "wave": 0.5,
     "flap": 0.5,
     "reminder": 2.0,
+    "eat": 0.5,
     "dance": 0.8,
-    "yawn": 1.0,
-    "bubbles": 0.8,
+    "yawn": 0.9,
+    "bubbles": 0.6,
+    "focus_done": 1.0,
     "toy": 0.2,
 }
 
 
 @dataclass(frozen=True)
 class ThemePalette:
-    """Full sculpted shading palette for one elephant skin theme."""
-
     label: str
     skin: tuple[float, float, float]
     skin_light: tuple[float, float, float]
@@ -264,13 +294,11 @@ def get_theme(name: str) -> ThemePalette:
     return THEMES.get(name, THEMES["classic"])
 
 
-# Default neutral colors (shared across themes)
 TOENAIL = (0.94, 0.93, 0.89)
 TUSK = (0.97, 0.96, 0.91)
 EYE_DARK = (0.08, 0.09, 0.11)
 MOUTH_COLOR = (0.35, 0.21, 0.24)
 
-# Backward-compatible classic palette aliases
 _CLASSIC = THEMES["classic"]
 SKIN = _CLASSIC.skin
 SKIN_LIGHT = _CLASSIC.skin_light
@@ -292,12 +320,12 @@ CONFETTI_COLORS = (
 )
 
 GESTURE_ICONS = {
-    "wave": "\U0001F44B",
-    "flap": "\U0001F442",
-    "spray": "\U0001F4A6",
-    "trumpet": "\U0001F4E3",
-    "eat": "\U0001F34E",
-    "dance": "\U0001F3B6",
-    "yawn": "\U0001F4A4",
-    "bubbles": "\U0001FAE7",
+    "wave": "wave",
+    "flap": "flap",
+    "spray": "spray",
+    "trumpet": "trumpet",
+    "eat": "eat",
+    "dance": "dance",
+    "yawn": "yawn",
+    "bubbles": "bubbles",
 }

@@ -128,8 +128,11 @@ class WaterReminderController:
         self.prompt_ticks_left = max(1, int(duration_ticks))
 
         if kind == self.KIND_BREAK:
-            msg = BREAK_MESSAGES[self._break_msg_idx % len(BREAK_MESSAGES)]
-            self._break_msg_idx += 1
+            if self.config.custom_break_message:
+                msg = self.config.custom_break_message
+            else:
+                msg = BREAK_MESSAGES[self._break_msg_idx % len(BREAK_MESSAGES)]
+                self._break_msg_idx += 1
             self.text = msg
             if notify:
                 self.send_notification("Quick break!", msg)
@@ -137,7 +140,9 @@ class WaterReminderController:
 
         count = self.config.water_count_today
         goal = self.config.daily_water_goal
-        if count >= goal:
+        if self.config.custom_water_message:
+            self.text = self.config.custom_water_message
+        elif count >= goal:
             self.text = f"Water break! ({count}/{goal})"
         else:
             self.text = REMINDER_DEFAULT_TEXT
@@ -145,7 +150,7 @@ class WaterReminderController:
         if notify:
             self.send_notification(
                 "Water break!",
-                f"Your desktop elephant says: drink some water \U0001F4A7 ({count}/{goal} today)",
+                f"{self.text} ({count}/{goal} today)",
             )
 
     def tick_prompt(self, sleeping: bool) -> bool:
@@ -199,3 +204,27 @@ class WaterReminderController:
         streak = self.config.current_streak(self._today_fn())
         base = f"{self.config.water_count_today} / {self.config.daily_water_goal} cups"
         return f"{base} · {streak}d streak" if streak >= 2 else base
+
+    def weekly_summary_text(self) -> str:
+        s = self.config.weekly_summary(self._today_fn())
+        return (
+            f"7-day total: {s['total_cups']} cups "
+            f"(avg {s['avg_cups']}/day), "
+            f"goal hit {s['days_hit_goal']}/7 days, "
+            f"streak: {s['streak']}d"
+        )
+
+    def send_weekly_summary(self, force: bool = False) -> bool:
+        today_str = self._today_fn()
+        try:
+            today = datetime.date.fromisoformat(today_str)
+        except ValueError:
+            today = datetime.date.today()
+        iso_year, iso_week, weekday = today.isocalendar()
+        week_key = f"{iso_year}-W{iso_week:02d}"
+        if not force:
+            if weekday != 7 or self.config.last_weekly_summary_week == week_key:
+                return False
+        self.config.last_weekly_summary_week = week_key
+        self._save()
+        return self.send_notification("Weekly hydration summary", self.weekly_summary_text())

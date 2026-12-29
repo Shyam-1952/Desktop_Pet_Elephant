@@ -1,9 +1,10 @@
-"""GTK3 + X11/Wayland window shell for the Desktop Baby Elephant pet."""
+"""GTK3 + X11/Wayland window shell for the Desktop Baby Elephant v4.0 pet."""
 
 from __future__ import annotations
 
 import math
 import os
+import random
 import signal
 import threading
 from typing import Optional
@@ -22,8 +23,11 @@ from .constants import (
     MANUAL_HIDE_SAFETY_MS,
     TICK_MS,
 )
+from .fetch import FetchBallWindow
 from .focus import FocusTimer
 from .geometry import PetGeometry, Rect
+from .idle_media import EnvironmentMonitor
+from .instance_lock import SingleInstanceLock
 from .monitors import list_monitors, resolve_bounds
 from .preferences import PreferencesDialog
 from .reminders import WaterReminderController
@@ -47,8 +51,6 @@ class DesktopPet(Gtk.Window):
         self._is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
         self._using_layer_shell = False
 
-        # Use POPUP (X11 override-redirect) so Mutter excludes the pet from
-        # _NET_CLIENT_LIST_STACKING and focus-stealing logic.
         win_type = Gtk.WindowType.TOPLEVEL if self._is_wayland else Gtk.WindowType.POPUP
         super().__init__(type=win_type)
 
@@ -105,16 +107,27 @@ class DesktopPet(Gtk.Window):
             focus=self.focus,
         )
 
-        # Pointer tracking
+        # Pointer & cursor state
         self._mouse_pressed = False
         self._mouse_down_x = 0.0
         self._mouse_down_y = 0.0
         self._drag_offset = (0.0, 0.0)
         self._skip_next_release = False
         self._last_input_key: Optional[tuple] = None
+        self._last_cursor_name: Optional[str] = None
         self._prefs_dialog: Optional[PreferencesDialog] = None
         self._kb_listener = None
         self._tick_source_id: Optional[int] = None
+
+        # Cross-screen fetch state
+        self._fetch_win: Optional[FetchBallWindow] = None
+        self._fetch_ball: Optional[dict[str, float]] = None
+
+        # Environment monitor (desktop idle & MPRIS music)
+        self._env = EnvironmentMonitor(interval_sec=5.0)
+        self._env.check_idle = self.config.auto_sleep_enabled
+        self._env.check_music = self.config.music_vibe_enabled
+        self._env.start()
 
         self.connect("draw", self.on_draw)
         self.connect("destroy", self._on_destroy)
@@ -145,6 +158,7 @@ class DesktopPet(Gtk.Window):
 
         self._build_menu()
         self._start_hotkey_listener()
+        self.reminders.send_weekly_summary(force=False)
         self._tick_source_id = GLib.timeout_add(TICK_MS, self.tick)
 
     # ------------------------------------------------------------------
@@ -160,10 +174,18 @@ class DesktopPet(Gtk.Window):
         for field_name in (
             "theme",
             "outfit",
+            "seasonal_outfits",
             "draw_scale",
             "walk_speed",
+            "auto_sleep_enabled",
+            "auto_sleep_min",
+            "music_vibe_enabled",
             "remember_position",
             "auto_hide_on_printscreen",
+            "hotkey_toggle",
+            "hotkey_log_water",
+            "hotkey_focus",
+            "hotkey_toss_ball",
             "sounds_enabled",
             "volume",
             "monitor_mode",
@@ -171,8 +193,10 @@ class DesktopPet(Gtk.Window):
             "reminder_interval_min",
             "reminder_snooze_min",
             "daily_water_goal",
+            "custom_water_message",
             "break_reminders_enabled",
             "break_interval_min",
+            "custom_break_message",
             "quiet_hours_enabled",
             "quiet_start_hour",
             "quiet_end_hour",
@@ -180,6 +204,8 @@ class DesktopPet(Gtk.Window):
             setattr(self.config, field_name, getattr(updated, field_name))
         self.config.sanitize()
 
+        self._env.check_idle = self.config.auto_sleep_enabled
+        self._env.check_music = self.config.music_vibe_enabled
         self.sound.configure(self.config.sounds_enabled, self.config.volume)
         if scale_changed or monitor_changed:
             bounds = resolve_bounds(self._display, self.config.monitor_mode)
@@ -211,9 +237,14 @@ class DesktopPet(Gtk.Window):
             monitors=list_monitors(self._display),
             on_apply=self._apply_preferences,
             on_reset_water=lambda: (self.reminders.reset_today(), self._refresh_menu_labels()),
+            on_weekly_summary=self._trigger_weekly_summary,
             on_close=lambda: setattr(self, "_prefs_dialog", None),
         )
         self._prefs_dialog.show_all()
+
+    def _trigger_weekly_summary(self) -> str:
+        self.reminders.send_weekly_summary(force=True)
+        return self.reminders.weekly_summary_text()
 
     # ------------------------------------------------------------------
     # Context menu
@@ -243,6 +274,10 @@ class DesktopPet(Gtk.Window):
             item.connect("activate", handler)
             self.menu.append(item)
 
+        self._follow_item = Gtk.MenuItem(label="")
+        self._follow_item.connect("activate", self._toggle_follow_mouse)
+        self.menu.append(self._follow_item)
+
         self.menu.append(Gtk.SeparatorMenuItem())
 
         self.menu.append(
@@ -259,15 +294,16 @@ class DesktopPet(Gtk.Window):
             self._build_submenu(
                 "Play & Gestures",
                 [
+                    ("Cross-Screen Fetch!", lambda _w: self.start_cross_screen_fetch()),
+                    ("Toss Ball (here)", lambda _w: self.pet.toss_toy("ball")),
+                    ("Toss Peanut", lambda _w: self.pet.toss_toy("peanut")),
+                    ("Dance!", lambda _w: self.pet.trigger_action("dance")),
+                    ("Blow Bubbles", lambda _w: self.pet.trigger_action("bubbles")),
                     ("Wave Trunk", lambda _w: self.pet.trigger_action("wave")),
                     ("Flap Ears", lambda _w: self.pet.trigger_action("flap")),
                     ("Spray Water", lambda _w: self.pet.trigger_action("spray")),
                     ("Trumpet!", lambda _w: self.pet.trigger_action("trumpet")),
-                    ("Dance!", lambda _w: self.pet.trigger_action("dance")),
                     ("Yawn & Stretch", lambda _w: self.pet.trigger_action("yawn")),
-                    ("Blow Bubbles", lambda _w: self.pet.trigger_action("bubbles")),
-                    ("Toss Ball", lambda _w: self.pet.toss_toy("ball")),
-                    ("Toss Peanut", lambda _w: self.pet.toss_toy("peanut")),
                 ],
             )
         )
@@ -322,7 +358,11 @@ class DesktopPet(Gtk.Window):
 
     def _refresh_menu_labels(self) -> None:
         water_lbl = self.reminders.progress_label()
-        self._water_status_item.set_label(f"Log Water Cup ({water_lbl})")
+        lv = self.config.pet_level()
+        self._water_status_item.set_label(f"Log Water Cup ({water_lbl} · Lv.{lv})")
+        self._follow_item.set_label(
+            "Stop Following Mouse" if self.pet.follow_mouse else "Follow Mouse"
+        )
         self._pause_reminders_item.set_label(
             "Resume Reminders" if self.reminders.paused else "Pause Reminders"
         )
@@ -339,6 +379,7 @@ class DesktopPet(Gtk.Window):
 
     def _log_water_and_refresh(self) -> None:
         self.pet.confirm_drank_water()
+        self._save_config()
         self._refresh_menu_labels()
 
     def _toggle_quick_focus(self) -> None:
@@ -346,6 +387,10 @@ class DesktopPet(Gtk.Window):
             self.pet.stop_focus()
         else:
             self.pet.start_focus(25, FocusTimer.MODE_FOCUS)
+        self._refresh_menu_labels()
+
+    def _toggle_follow_mouse(self, _w: Optional[Gtk.MenuItem]) -> None:
+        self.pet.set_follow_mouse(not self.pet.follow_mouse)
         self._refresh_menu_labels()
 
     def _go_home_and_save(self) -> None:
@@ -367,7 +412,71 @@ class DesktopPet(Gtk.Window):
         self._save_config()
 
     # ------------------------------------------------------------------
-    # Screenshot hiding & global hotkeys
+    # Cross-screen fetch ball overlay
+    # ------------------------------------------------------------------
+    def start_cross_screen_fetch(self) -> bool:
+        if self._using_layer_shell:
+            return self.pet.toss_toy("ball")
+        start_x = self.pet.x + self.geometry.origin_x
+        start_y = self.pet.y + self.geometry.origin_y - 10.0
+        direction_x = -1.0 if start_x > (self.screen_x + self.screen_w / 2.0) else 1.0
+        self._fetch_ball = {
+            "x": start_x,
+            "y": start_y,
+            "vx": direction_x * random.uniform(7.5, 11.5),
+            "vy": random.uniform(-11.0, -7.5),
+            "angle": 0.0,
+            "landed": 0.0,
+        }
+        if self._fetch_win is None:
+            self._fetch_win = FetchBallWindow()
+        self._fetch_win.sync_position(start_x, start_y, 0.0)
+        self._fetch_win.show_all()
+        self.sound.play("toy")
+        return True
+
+    def _step_fetch_ball(self) -> None:
+        if self._fetch_ball is None or self._fetch_win is None:
+            return
+        b = self._fetch_ball
+        if b["landed"] == 0.0:
+            b["vy"] += 0.55
+            b["x"] += b["vx"]
+            b["y"] += b["vy"]
+            b["angle"] += b["vx"] * 0.045
+
+            min_x = self.screen_x + 24.0
+            max_x = self.screen_x + self.screen_w - 24.0
+            floor_y = self.screen_y + self.screen_h - 24.0
+
+            if b["x"] < min_x:
+                b["x"] = min_x
+                b["vx"] = abs(b["vx"]) * 0.72
+            elif b["x"] > max_x:
+                b["x"] = max_x
+                b["vx"] = -abs(b["vx"]) * 0.72
+
+            if b["y"] >= floor_y:
+                b["y"] = floor_y
+                if abs(b["vy"]) < 2.2:
+                    b["vy"] = 0.0
+                    b["vx"] *= 0.85
+                    if abs(b["vx"]) < 0.35:
+                        b["landed"] = 1.0
+                        self.pet.start_fetch(b["x"], b["y"])
+                else:
+                    b["vy"] = -abs(b["vy"]) * 0.62
+                    b["vx"] *= 0.88
+                    self.sound.play("toy")
+
+            self._fetch_win.sync_position(b["x"], b["y"], b["angle"])
+        elif self.pet.fetch_target is None:
+            self._fetch_win.hide()
+            self._fetch_ball = None
+            self._save_config()
+
+    # ------------------------------------------------------------------
+    # Screenshot hiding & configurable global hotkeys
     # ------------------------------------------------------------------
     def manual_hide(self, safety_ms: int) -> None:
         if not self.get_visible():
@@ -397,6 +506,12 @@ class DesktopPet(Gtk.Window):
             self._refresh_menu_labels()
         return False
 
+    def _hotkey_matches(self, key, configured_name: str) -> bool:
+        if not configured_name:
+            return False
+        target = getattr(pynput_keyboard.Key, configured_name, None)
+        return target is not None and key == target
+
     def _start_hotkey_listener(self) -> None:
         if self._kb_listener is not None:
             try:
@@ -405,16 +520,19 @@ class DesktopPet(Gtk.Window):
             except Exception:
                 pass
         if not PYNPUT_AVAILABLE:
-            print(
-                "pynput not installed — F9 hide/show and Print Screen auto-hide "
-                "disabled. Install with: sudo apt install python3-pynput"
-            )
+            print("pynput not installed — global hotkeys disabled. Install: sudo apt install python3-pynput")
             return
 
         def on_press(key) -> None:
             try:
-                if key == pynput_keyboard.Key.f9:
+                if self._hotkey_matches(key, self.config.hotkey_toggle):
                     GLib.idle_add(self.toggle_hidden)
+                elif self._hotkey_matches(key, self.config.hotkey_log_water):
+                    GLib.idle_add(self._log_water_and_refresh)
+                elif self._hotkey_matches(key, self.config.hotkey_focus):
+                    GLib.idle_add(self._toggle_quick_focus)
+                elif self._hotkey_matches(key, self.config.hotkey_toss_ball):
+                    GLib.idle_add(self.start_cross_screen_fetch)
                 elif (
                     self.config.auto_hide_on_printscreen
                     and key == pynput_keyboard.Key.print_screen
@@ -432,8 +550,21 @@ class DesktopPet(Gtk.Window):
             print("Could not start keyboard listener:", exc)
 
     # ------------------------------------------------------------------
-    # Click-through mask
+    # Click-through mask & native cursor feedback
     # ------------------------------------------------------------------
+    def _set_cursor_name(self, name: str) -> None:
+        if name == self._last_cursor_name:
+            return
+        win = self.get_window()
+        if win is None:
+            return
+        try:
+            cursor = Gdk.Cursor.new_from_name(self._display, name) if name != "default" else None
+            win.set_cursor(cursor)
+            self._last_cursor_name = name
+        except Exception:
+            pass
+
     def on_map(self, _widget: Gtk.Widget, _event: Gdk.Event) -> bool:
         self.update_input_shape(force=True)
         return False
@@ -477,6 +608,7 @@ class DesktopPet(Gtk.Window):
             if layout is not None:
                 if layout.yes_rect.contains(event.x, event.y):
                     self.pet.confirm_reminder()
+                    self._save_config()
                     self._refresh_menu_labels()
                     self.update_input_shape(force=True)
                     return True
@@ -521,6 +653,7 @@ class DesktopPet(Gtk.Window):
 
         if was_dragging:
             self.pet.end_drag()
+            self._set_cursor_name("grab")
             if not self._using_layer_shell:
                 self.move(int(self.pet.x), int(self.pet.y))
             if self.config.remember_position:
@@ -541,6 +674,20 @@ class DesktopPet(Gtk.Window):
         self.pet.hover_x = max(-1.0, min(1.0, (lx - 20.0) / 30.0))
         self.pet.hover_y = max(-1.0, min(1.0, (ly + 10.0) / 28.0))
 
+        # Native cursor feedback
+        if self.pet.dragging:
+            self._set_cursor_name("grabbing")
+        elif self.reminders.prompt_active and self.renderer.last_reminder_layout is not None:
+            lay = self.renderer.last_reminder_layout
+            if lay.yes_rect.contains(event.x, event.y) or lay.snooze_rect.contains(event.x, event.y):
+                self._set_cursor_name("pointer")
+            else:
+                self._set_cursor_name("default")
+        elif self.geometry.hit_test_part(event.x, event.y, self.pet.direction) is not None:
+            self._set_cursor_name("grab")
+        else:
+            self._set_cursor_name("default")
+
         if not self._mouse_pressed or self._using_layer_shell:
             return True
 
@@ -548,6 +695,7 @@ class DesktopPet(Gtk.Window):
             if math.hypot(event.x - self._mouse_down_x, event.y - self._mouse_down_y) < 5:
                 return True
             self.pet.begin_drag()
+            self._set_cursor_name("grabbing")
 
         ptr = self._display.get_default_seat().get_pointer()
         _, px, py = ptr.get_position()
@@ -565,12 +713,24 @@ class DesktopPet(Gtk.Window):
     def on_leave(self, _widget: Gtk.Widget, _event: Gdk.EventCrossing) -> bool:
         self.pet.hover_x = 0.0
         self.pet.hover_y = 0.0
+        if not self.pet.dragging:
+            self._set_cursor_name("default")
         return False
 
     # ------------------------------------------------------------------
     # Loop, rendering & shutdown
     # ------------------------------------------------------------------
     def tick(self) -> bool:
+        if self.pet.follow_mouse:
+            ptr = self._display.get_default_seat().get_pointer()
+            _, px, py = ptr.get_position()
+            self.pet.set_cursor_target(px, py)
+
+        self._step_fetch_ball()
+
+        if self.pet.frame % 25 == 0:
+            self.pet.update_environment(self._env.idle_ms, self._env.music_playing)
+
         moved = self.pet.tick()
         if moved and not self._using_layer_shell:
             self.move(int(self.pet.x), int(self.pet.y))
@@ -602,6 +762,10 @@ class DesktopPet(Gtk.Window):
             self.config.last_x = int(self.pet.x)
             self.config.last_y = int(self.pet.y)
             self._save_config()
+        if self._fetch_win is not None:
+            self._fetch_win.destroy()
+            self._fetch_win = None
+        self._env.stop()
         self._stop_listener()
         if self._tick_source_id is not None:
             GLib.source_remove(self._tick_source_id)
@@ -609,7 +773,11 @@ class DesktopPet(Gtk.Window):
         Gtk.main_quit()
 
     def _on_destroy(self, _widget: Gtk.Widget) -> None:
+        self._env.stop()
         self._stop_listener()
+        if self._fetch_win is not None:
+            self._fetch_win.destroy()
+            self._fetch_win = None
         if self._tick_source_id is not None:
             GLib.source_remove(self._tick_source_id)
             self._tick_source_id = None
@@ -630,12 +798,20 @@ class DesktopPet(Gtk.Window):
 
 
 def main() -> None:
-    app = DesktopPet()
-    app.show_all()
+    lock = SingleInstanceLock()
+    if not lock.acquire():
+        print("Desktop Elephant is already running.")
+        return
 
-    def handle_sig(_signum, _frame) -> None:
-        GLib.idle_add(app._quit)
+    try:
+        app = DesktopPet()
+        app.show_all()
 
-    signal.signal(signal.SIGINT, handle_sig)
-    signal.signal(signal.SIGTERM, handle_sig)
-    Gtk.main()
+        def handle_sig(_signum, _frame) -> None:
+            GLib.idle_add(app._quit)
+
+        signal.signal(signal.SIGINT, handle_sig)
+        signal.signal(signal.SIGTERM, handle_sig)
+        Gtk.main()
+    finally:
+        lock.release()
