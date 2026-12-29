@@ -211,13 +211,15 @@ def draw_taper(cr, p0, p1, p2, light, base, dark, segments=14, base_r=6.5, tip_r
 
 class DesktopPet(Gtk.Window):
     def __init__(self):
-        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        # Use POPUP (X11 override-redirect) so the window manager (Mutter)
+        # excludes the pet from _NET_CLIENT_LIST_STACKING and focus-stealing
+        # logic; managed always-on-top windows can push newly opened windows
+        # into the background on GNOME/X11.
+        super().__init__(type=Gtk.WindowType.POPUP)
 
         self.set_decorated(False)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
-        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
-        self.set_keep_above(True)
         self.set_accept_focus(False)
         self.set_focus_on_map(False)
         self.set_can_focus(False)
@@ -1966,6 +1968,18 @@ class DesktopPet(Gtk.Window):
                 )
 
         self.update_input_shape()
+        # Keep the unmanaged override-redirect window visually on top without
+        # involving Mutter's focus/stacking manager. Do not raise over our own
+        # open context menu or reminder dialog.
+        if (
+            self.frame % 25 == 0
+            and self.get_visible()
+            and not self.menu.get_visible()
+            and self._reminder_dialog is None
+        ):
+            win = self.get_window()
+            if win is not None:
+                win.raise_()
         self.queue_draw()
 
         # -----------------------------------------------------------
