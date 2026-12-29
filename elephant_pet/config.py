@@ -114,7 +114,7 @@ class PetConfig:
     bottom_margin: int = 52  # Sits cleanly above Ubuntu dock by default
     edge_margin: int = 8
     snap_to_edges: bool = True
-    quick_bar_enabled: bool = True
+    quick_bar_enabled: bool = False
     onboarding_done: bool = False
 
     # Water & break reminders
@@ -188,7 +188,7 @@ class PetConfig:
         self.bottom_margin = _clamp_int(self.bottom_margin, 0, 160, 52)
         self.edge_margin = _clamp_int(self.edge_margin, 0, 80, 8)
         self.snap_to_edges = _as_bool(self.snap_to_edges, True)
-        self.quick_bar_enabled = _as_bool(self.quick_bar_enabled, True)
+        self.quick_bar_enabled = _as_bool(self.quick_bar_enabled, False)
         self.onboarding_done = _as_bool(self.onboarding_done, False)
 
         self.reminders_enabled = _as_bool(self.reminders_enabled, True)
