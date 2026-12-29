@@ -30,6 +30,9 @@ from .constants import (
     STATE_WALK,
     SURPRISE_BOUNCE_AMOUNT,
     TAIL_WALK_SWING,
+    TIME_DAY,
+    TIME_EVENING,
+    TIME_MORNING,
     TIME_NIGHT,
     TOENAIL,
     TRUNK_IDLE_SWING,
@@ -111,6 +114,7 @@ def _draw_shaded_ellipse(
     base: tuple[float, float, float],
     dark: tuple[float, float, float],
     light_offset: tuple[float, float] = (-0.32, -0.38),
+    contour: tuple[float, float, float] | None = None,
 ) -> None:
     _shaded_fill(cr, cx, cy, rx, ry, light, base, dark, light_offset)
     cr.save()
@@ -119,7 +123,13 @@ def _draw_shaded_ellipse(
     cr.new_path()
     cr.arc(0, 0, 1, 0, 2 * math.pi)
     cr.restore()
-    cr.fill()
+    if contour is not None:
+        cr.fill_preserve()
+        cr.set_source_rgba(contour[0], contour[1], contour[2], 0.30)
+        cr.set_line_width(0.8)
+        cr.stroke()
+    else:
+        cr.fill()
 
 
 def _draw_tapered_trunk(
@@ -177,6 +187,8 @@ class ElephantRenderer:
         self.last_quick_bar_layout: QuickBarLayout | None = None
         self.last_undo_layout: ActionPillLayout | None = None
         self.last_tour_layout: ActionPillLayout | None = None
+        self.last_focus_pill_rect: Rect | None = None
+        self.hovered_focus_pill: bool = False
 
     def compute_quick_bar_layout(self, pet: PetState) -> QuickBarLayout:
         geo = pet.geometry
@@ -247,6 +259,7 @@ class ElephantRenderer:
             self.last_quick_bar_layout = None
             self.last_undo_layout = None
             self.last_tour_layout = None
+            self.last_focus_pill_rect = None
             return
 
         use_group = eff_alpha < 0.999
@@ -262,6 +275,9 @@ class ElephantRenderer:
         dance_sway = (
             math.sin(pet.frame * 0.28) * 3.8 * scale if pet.action == "dance" else 0.0
         )
+
+        if pet.config.water_count_today >= pet.config.daily_water_goal:
+            self._draw_goal_aura(cr, base_x, base_y + 10.0 * scale, scale, pet.frame)
 
         # Ground contact shadow
         jump_lift = max(0.0, -bob / max(scale, 0.1))
@@ -315,6 +331,8 @@ class ElephantRenderer:
             if pet.config.show_tilakam:
                 self._draw_tilakam(cr, 18.0 + 10.6, head_y - 7.0, scale=0.72, rot_deg=0.0)
                 self._draw_brow_tripundra(cr, 18.0 + 11.2, head_y - 0.8, scale=0.72)
+            if pet.config.show_jewelry and outfit != "scarf":
+                self._draw_neck_garland(cr, 18.0, head_y + 15.0)
             self._draw_outfit(cr, outfit, 18.0, head_y, sleeping=True)
             if pet.time_period == TIME_NIGHT:
                 self._draw_night_ambience(cr, pet)
@@ -351,6 +369,8 @@ class ElephantRenderer:
             if pet.config.show_tilakam:
                 self._draw_tilakam(cr, 18.0 + head_shake + 11.0, head_y - 7.8, scale=0.78, rot_deg=0.0)
                 self._draw_brow_tripundra(cr, 18.0 + head_shake + 11.6, head_y - 1.2, scale=0.78)
+            if pet.config.show_jewelry and outfit != "scarf":
+                self._draw_neck_garland(cr, 18.0 + head_shake, head_y + 16.0)
             self._draw_outfit(cr, outfit, 18.0 + head_shake, head_y, sleeping=False)
             self._draw_food_if_eating(cr, pet)
             self._draw_toy(cr, pet)
@@ -370,6 +390,7 @@ class ElephantRenderer:
         self.last_quick_bar_layout = None
         self.last_undo_layout = None
         self.last_tour_layout = None
+        self.last_focus_pill_rect = None
 
         if pet.onboarding_step is not None and not pet.reminders.prompt_active:
             self.last_tour_layout = self._draw_tour_bubble(cr, pet)
@@ -385,7 +406,7 @@ class ElephantRenderer:
             self._draw_quick_bar(cr, pet, self.last_quick_bar_layout)
             self._draw_status_micro_pill(cr, pet, self.last_quick_bar_layout.bar_rect)
         elif pet.focus.active:
-            self._draw_focus_pill(cr, pet)
+            self.last_focus_pill_rect = self._draw_focus_pill(cr, pet)
 
         if (
             pet.action in GESTURE_ICONS
@@ -530,9 +551,11 @@ class ElephantRenderer:
             lift = max(0.0, movement) * 0.9 if (pet.state == STATE_WALK or pet.action == "dance") else 0.0
             lx = x + swing
             ly = y - lift
-            _draw_shaded_ellipse(cr, lx, ly, 4.6, 8.2, pal.skin_light, pal.skin, pal.skin_dark)
-            _draw_shaded_ellipse(cr, lx, ly + 8, 5.6, 2.6, pal.foot_light, pal.skin_dark, pal.skin_deep)
+            _draw_shaded_ellipse(cr, lx, ly, 4.6, 8.2, pal.skin_light, pal.skin, pal.skin_dark, contour=pal.skin_deep)
+            _draw_shaded_ellipse(cr, lx, ly + 8, 5.6, 2.6, pal.foot_light, pal.skin_dark, pal.skin_deep, contour=pal.skin_deep)
             self._draw_toenails(cr, lx, ly + 8.4, count=2)
+            if pet.config.show_jewelry:
+                self._draw_anklet_bells(cr, lx, ly + 5.6, swing)
 
     def _draw_body(
         self,
@@ -551,7 +574,23 @@ class ElephantRenderer:
         else:
             cx, cy, rx, ry = -3 + shake, 21 + breathe_amt, 34.5, 21.0
 
-        _draw_shaded_ellipse(cr, cx, cy, rx, ry, pal.skin_light, pal.skin, pal.skin_dark)
+        _draw_shaded_ellipse(cr, cx, cy, rx, ry, pal.skin_light, pal.skin, pal.skin_dark, contour=pal.skin_deep)
+
+        # Subtle time-of-day ambient sheen
+        tint = self._ambient_tint(pet.time_period)
+        if tint is not None:
+            tr, tg, tb, ta = tint
+            cr.save()
+            grad = cairo.RadialGradient(cx + rx * 0.25, cy - ry * 0.35, 0, cx, cy, rx * 1.15)
+            grad.add_color_stop_rgba(0.0, tr, tg, tb, ta)
+            grad.add_color_stop_rgba(1.0, tr, tg, tb, 0.0)
+            cr.set_source(grad)
+            cr.translate(cx, cy)
+            cr.scale(rx, ry)
+            cr.new_path()
+            cr.arc(0, 0, 1, 0, 2 * math.pi)
+            cr.restore()
+            cr.fill()
 
         cr.save()
         grad = cairo.RadialGradient(cx + 2, cy + 4, 0, cx + 2, cy + 4, 15.0)
@@ -602,7 +641,10 @@ class ElephantRenderer:
         cr.curve_to(12, 17, 16, 4, 12, -8)
         cr.curve_to(9, -17, 5, -21, -1, -20)
         cr.close_path()
-        cr.fill()
+        cr.fill_preserve()
+        cr.set_source_rgba(pal.skin_deep[0], pal.skin_deep[1], pal.skin_deep[2], 0.30)
+        cr.set_line_width(0.8)
+        cr.stroke()
 
         _shaded_fill(cr, -4, 2, 14, 17, pal.inner_ear_light, pal.inner_ear_base, pal.inner_ear_dark, light_offset=(-0.2, -0.2))
         cr.new_path()
@@ -629,7 +671,7 @@ class ElephantRenderer:
         head_x = 18 + shake_x
         rx = 16.5 if sleeping else 18.2
         ry = 15.5 if sleeping else 17.2
-        _draw_shaded_ellipse(cr, head_x, head_y, rx, ry, pal.skin_light, pal.skin, pal.skin_dark)
+        _draw_shaded_ellipse(cr, head_x, head_y, rx, ry, pal.skin_light, pal.skin, pal.skin_dark, contour=pal.skin_deep)
 
         cr.save()
         cr.set_source_rgb(*pal.skin_dark)
@@ -787,6 +829,22 @@ class ElephantRenderer:
                 cr.arc(ex, ey - 0.6, eye_r + 0.4, math.pi, 2 * math.pi)
                 cr.close_path()
                 cr.fill()
+
+            # Smooth gradual eyelid closure during blink/sleep/wake transitions
+            if pet.eyelid_close > 0.05:
+                lid = max(0.0, min(1.0, pet.eyelid_close))
+                cr.set_source_rgb(*pal.skin)
+                cr.new_path()
+                cr.rectangle(ex - eye_r - 0.8, ey - eye_r - 0.8, (eye_r + 0.8) * 2, (eye_r * 2 + 1.6) * lid)
+                cr.fill()
+                cr.set_source_rgb(*EYE_DARK)
+                cr.set_line_width(1.25)
+                cr.set_line_cap(cairo.LINE_CAP_ROUND)
+                lid_y = (ey - eye_r) + (eye_r * 2) * lid
+                cr.new_path()
+                cr.move_to(ex - 2.9, lid_y)
+                cr.curve_to(ex - 1.2, lid_y + 1.1 * lid, ex + 1.2, lid_y + 1.1 * lid, ex + 2.9, lid_y)
+                cr.stroke()
         cr.restore()
 
         # Soft cheek blush (cheeks puff gently while chewing!)
@@ -850,6 +908,84 @@ class ElephantRenderer:
         else:
             cr.move_to(head_x + 6, head_y + 12)
             cr.curve_to(head_x + 8, head_y + 14.2, head_x + 10, head_y + 14.2, head_x + 12, head_y + 12)
+            cr.stroke()
+        cr.restore()
+
+    def _ambient_tint(self, period: str) -> tuple[float, float, float, float] | None:
+        if period == TIME_MORNING:
+            return (1.0, 0.86, 0.62, 0.14)
+        if period == TIME_EVENING:
+            return (1.0, 0.68, 0.42, 0.16)
+        if period == TIME_NIGHT:
+            return (0.58, 0.72, 0.98, 0.16)
+        if period == TIME_DAY:
+            return None
+        return None
+
+    def _draw_goal_aura(
+        self, cr: cairo.Context, cx: float, cy: float, scale: float, frame: int
+    ) -> None:
+        pulse = 0.72 + 0.28 * math.sin(frame * 0.08)
+        cr.save()
+        grad = cairo.RadialGradient(cx, cy, 10.0 * scale, cx, cy, 56.0 * scale)
+        grad.add_color_stop_rgba(0.0, 1.0, 0.88, 0.40, 0.22 * pulse)
+        grad.add_color_stop_rgba(0.6, 1.0, 0.82, 0.30, 0.08 * pulse)
+        grad.add_color_stop_rgba(1.0, 1.0, 0.82, 0.30, 0.0)
+        cr.set_source(grad)
+        cr.new_path()
+        cr.arc(cx, cy, 56.0 * scale, 0, 2 * math.pi)
+        cr.fill()
+        cr.restore()
+
+    def _draw_anklet_bells(self, cr: cairo.Context, ax: float, ay: float, swing: float) -> None:
+        """Delicate gold gajjelu anklet band with tiny swinging bells."""
+        cr.save()
+        cr.set_source_rgb(0.92, 0.72, 0.18)
+        cr.set_line_width(1.35)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.new_path()
+        cr.move_to(ax - 4.3, ay)
+        cr.curve_to(ax - 1.5, ay + 1.0, ax + 1.5, ay + 1.0, ax + 4.3, ay)
+        cr.stroke()
+        jiggle = swing * 0.22
+        for bx in (-2.6, 0.0, 2.6):
+            cr.set_source_rgb(0.99, 0.84, 0.26)
+            cr.new_path()
+            cr.arc(ax + bx + jiggle, ay + 1.45, 1.15, 0, 2 * math.pi)
+            cr.fill_preserve()
+            cr.set_source_rgba(0.55, 0.36, 0.05, 0.55)
+            cr.set_line_width(0.45)
+            cr.stroke()
+        cr.restore()
+
+    def _draw_neck_garland(self, cr: cairo.Context, head_x: float, neck_y: float) -> None:
+        """Dainty marigold & jasmine temple garland draped lightly across the neck."""
+        cr.save()
+        pts = [
+            (head_x - 13.5, neck_y - 1.5),
+            (head_x - 9.2, neck_y + 1.8),
+            (head_x - 4.2, neck_y + 3.8),
+            (head_x + 1.0, neck_y + 4.3),
+            (head_x + 6.0, neck_y + 3.0),
+            (head_x + 10.2, neck_y + 0.5),
+        ]
+        # Subtle cord
+        cr.set_source_rgba(0.65, 0.42, 0.08, 0.45)
+        cr.set_line_width(0.9)
+        cr.new_path()
+        cr.move_to(*pts[0])
+        for px, py in pts[1:]:
+            cr.line_to(px, py)
+        cr.stroke()
+        for idx, (px, py) in enumerate(pts):
+            is_marigold = idx % 2 == 0
+            cr.set_source_rgb(*(0.99, 0.58, 0.12) if is_marigold else (0.99, 0.98, 0.93))
+            r = 2.15 if is_marigold else 1.65
+            cr.new_path()
+            cr.arc(px, py, r, 0, 2 * math.pi)
+            cr.fill_preserve()
+            cr.set_source_rgba(0.55, 0.28, 0.04, 0.32)
+            cr.set_line_width(0.4)
             cr.stroke()
         cr.restore()
 
@@ -1419,12 +1555,13 @@ class ElephantRenderer:
     # ------------------------------------------------------------------
     # Window-space UI overlays
     # ------------------------------------------------------------------
-    def _draw_focus_pill(self, cr: cairo.Context, pet: PetState) -> None:
+    def _draw_focus_pill(self, cr: cairo.Context, pet: PetState) -> Rect:
         geo = pet.geometry
         scale = geo.scale
         label = pet.focus.formatted_remaining()
         prog = pet.focus.progress()
         is_focus = pet.focus.is_focusing
+        pulse = 0.65 + 0.35 * math.sin(pet.frame * 0.22)
 
         font_sz = max(10.0, 5.8 * scale)
         cr.save()
@@ -1435,19 +1572,20 @@ class ElephantRenderer:
         ring_r = max(5.5, 3.2 * scale)
         pad_x = 8.0 * (scale / 2.0)
         gap = 5.0 * (scale / 2.0)
-        bw = ring_r * 2 + gap + ext.width + pad_x * 2
+        dot_gap = 6.0 * (scale / 2.0)
+        bw = ring_r * 2 + gap + ext.width + dot_gap + pad_x * 2
         bh = max(ring_r * 2 + 8.0, ext.height + 10.0)
         bx = max(4.0, min(geo.win_w - bw - 4.0, geo.origin_x - bw / 2.0))
         by = max(4.0, geo.origin_y - 48.0 * scale - bh)
 
         _rounded_rect_path(cr, bx, by, bw, bh, bh / 2.0)
-        cr.set_source_rgba(0.12, 0.14, 0.20, 0.88)
+        bg = (0.20, 0.24, 0.34, 0.95) if self.hovered_focus_pill else (0.12, 0.14, 0.20, 0.88)
+        cr.set_source_rgba(*bg)
         cr.fill_preserve()
-        cr.set_source_rgba(1, 1, 1, 0.25)
-        cr.set_line_width(1.0)
+        cr.set_source_rgba(1, 1, 1, 0.45 if self.hovered_focus_pill else 0.25)
+        cr.set_line_width(1.1)
         cr.stroke()
 
-        # Progress ring
         rcx = bx + pad_x + ring_r
         rcy = by + bh / 2.0
         cr.set_source_rgba(1, 1, 1, 0.22)
@@ -1456,7 +1594,8 @@ class ElephantRenderer:
         cr.arc(rcx, rcy, ring_r, 0, 2 * math.pi)
         cr.stroke()
 
-        cr.set_source_rgba(*(0.32, 0.72, 0.98) if is_focus else (0.28, 0.84, 0.56), 0.98)
+        accent = (0.32, 0.72, 0.98) if is_focus else (0.28, 0.84, 0.56)
+        cr.set_source_rgba(*accent, 0.98)
         cr.new_path()
         cr.arc(rcx, rcy, ring_r, -math.pi / 2.0, -math.pi / 2.0 + prog * 2 * math.pi)
         cr.stroke()
@@ -1465,7 +1604,14 @@ class ElephantRenderer:
         cr.new_path()
         cr.move_to(rcx + ring_r + gap - ext.x_bearing, by + (bh - ext.height) / 2.0 - ext.y_bearing)
         cr.show_text(label)
+
+        # Pulsing live dot
+        cr.set_source_rgba(*accent, pulse)
+        cr.new_path()
+        cr.arc(bx + bw - pad_x + 1.0, rcy, 2.2, 0, 2 * math.pi)
+        cr.fill()
         cr.restore()
+        return Rect(bx, by, bw, bh)
 
     def _draw_speech_bubble(self, cr: cairo.Context, pet: PetState, text: str) -> None:
         geo = pet.geometry

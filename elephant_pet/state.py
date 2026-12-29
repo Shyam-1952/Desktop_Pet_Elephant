@@ -168,9 +168,10 @@ class PetState:
         self.scale_x = 1.0
         self.scale_y = 1.0
 
-        # Blinking
+        # Smooth blinking & gradual eyelid close/open (0.0 open .. 1.0 closed)
         self.blink = False
         self.blink_ticks = 0
+        self.eyelid_close = 0.0
         self.next_blink_ticks = self._next_blink_interval()
 
         # Mood & time-of-day
@@ -1119,7 +1120,7 @@ class PetState:
                 self.state_before_action = None
                 self._reset_idle_timer()
 
-        # Blinking
+        # Blinking & smooth eyelid transition
         if self.reaction is not None or self.state == STATE_SLEEP or self.action == "yawn":
             self.blink = False
             self.blink_ticks = 0
@@ -1133,6 +1134,12 @@ class PetState:
             if self.next_blink_ticks <= 0:
                 self.blink = True
                 self.blink_ticks = BLINK_DURATION_TICKS
+
+        lid_target = 1.0 if (self.state == STATE_SLEEP or self.action == "yawn" or self.blink) else 0.0
+        lid_speed = 0.52 if self.blink else 0.24
+        self.eyelid_close += (lid_target - self.eyelid_close) * lid_speed
+        if abs(lid_target - self.eyelid_close) < 0.03:
+            self.eyelid_close = lid_target
 
         # Walk-stop settling
         if self.state == STATE_STAND and self.walk_stop_phase != 0.0:

@@ -86,6 +86,7 @@ class PetConfig:
     outfit: str = "none"
     seasonal_outfits: bool = False
     show_tilakam: bool = True
+    show_jewelry: bool = True
     remember_position: bool = True
     last_x: Optional[int] = None
     last_y: Optional[int] = None
@@ -150,6 +151,7 @@ class PetConfig:
             self.outfit = "none"
         self.seasonal_outfits = _as_bool(self.seasonal_outfits, False)
         self.show_tilakam = _as_bool(self.show_tilakam, True)
+        self.show_jewelry = _as_bool(self.show_jewelry, True)
         self.remember_position = _as_bool(self.remember_position, True)
 
         if not isinstance(self.monitor_mode, str) or not self.monitor_mode:

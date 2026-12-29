@@ -62,12 +62,19 @@ class _PetPreviewWidget(Gtk.DrawingArea):
         self._timer = GLib.timeout_add(60, self._tick)
 
     def update_preview(
-        self, theme: str, outfit: str, seasonal: bool, opacity: float, show_tilakam: bool = True
+        self,
+        theme: str,
+        outfit: str,
+        seasonal: bool,
+        opacity: float,
+        show_tilakam: bool = True,
+        show_jewelry: bool = True,
     ) -> None:
         self._cfg.theme = theme
         self._cfg.outfit = outfit
         self._cfg.seasonal_outfits = seasonal
         self._cfg.show_tilakam = show_tilakam
+        self._cfg.show_jewelry = show_jewelry
         self._cfg.opacity = opacity
         self._cfg.sanitize()
         self.queue_draw()
@@ -226,6 +233,7 @@ class PreferencesDialog(Gtk.Dialog):
         on_adjust_water_day: Callable[[str, int], None],
         on_weekly_summary: Callable[[], str],
         on_replay_tips: Callable[[], None],
+        on_reset_home: Callable[[], None],
         on_close: Callable[[], None],
     ) -> None:
         super().__init__(title="Desktop Elephant — Preferences", flags=0)
@@ -242,7 +250,10 @@ class PreferencesDialog(Gtk.Dialog):
         self._on_adjust_water_day = on_adjust_water_day
         self._on_weekly_summary = on_weekly_summary
         self._on_replay_tips = on_replay_tips
+        self._on_reset_home = on_reset_home
         self._on_close_cb = on_close
+        self._selected_theme = config.theme
+        self._swatch_buttons: dict[str, Gtk.ToggleButton] = {}
 
         self.add_button("Restore Defaults", Gtk.ResponseType.REJECT)
         self.add_button("Close", Gtk.ResponseType.CLOSE)
@@ -284,19 +295,30 @@ class PreferencesDialog(Gtk.Dialog):
         outfit = self.outfit_combo.get_active_id() or "auto"
         seasonal = self.seasonal_chk.get_active()
         opacity = self.opacity_adj.get_value() / 100.0
-        self._preview.update_preview(theme, outfit, seasonal, opacity, self.tilakam_chk.get_active())
+        self._preview.update_preview(
+            theme,
+            outfit,
+            seasonal,
+            opacity,
+            self.tilakam_chk.get_active(),
+            self.jewelry_chk.get_active(),
+        )
 
     def _get_selected_theme(self) -> str:
-        it = self.theme_combo.get_active_iter()
-        if it is None:
-            return "classic"
-        return self._theme_store[it][0]
+        return self._selected_theme
 
     def _set_selected_theme(self, key: str) -> None:
-        for row in self._theme_store:
-            if row[0] == key:
-                self.theme_combo.set_active_iter(row.iter)
-                return
+        self._selected_theme = key if key in THEMES else "classic"
+        for k, btn in self._swatch_buttons.items():
+            btn.set_active(k == self._selected_theme)
+
+    def _on_swatch_toggled(self, key: str, btn: Gtk.ToggleButton) -> None:
+        if btn.get_active():
+            self._selected_theme = key
+            for k, other in self._swatch_buttons.items():
+                if k != key and other.get_active():
+                    other.set_active(False)
+            self._sync_live_preview()
 
     def _build_look_tab(self, config: PetConfig) -> Gtk.Widget:
         grid = self._new_grid()
@@ -315,21 +337,19 @@ class PreferencesDialog(Gtk.Dialog):
         grid.attach(xp_bar, 0, row, 2, 1)
         row += 1
 
-        # Color-swatch theme dropdown
-        self._theme_store = Gtk.ListStore(str, str, GdkPixbuf.Pixbuf)
+        # Clickable visual theme swatch cards
+        swatch_box = Gtk.Box(spacing=6)
+        self._swatch_buttons = {}
         for key, pal in THEMES.items():
-            self._theme_store.append([key, pal.label, _make_swatch_pixbuf(pal.skin)])
-        self.theme_combo = Gtk.ComboBox(model=self._theme_store)
-        pix = Gtk.CellRendererPixbuf()
-        txt = Gtk.CellRendererText()
-        self.theme_combo.pack_start(pix, False)
-        self.theme_combo.add_attribute(pix, "pixbuf", 2)
-        self.theme_combo.pack_start(txt, True)
-        self.theme_combo.add_attribute(txt, "text", 1)
-        self._set_selected_theme(config.theme)
-        self.theme_combo.connect("changed", self._sync_live_preview)
-        self.theme_combo.set_hexpand(True)
-        row = self._add_row(grid, row, "Color theme", self.theme_combo)
+            tb = Gtk.ToggleButton()
+            tb.set_tooltip_text(pal.label)
+            img = Gtk.Image.new_from_pixbuf(_make_swatch_pixbuf(pal.skin, size=20))
+            tb.set_image(img)
+            tb.set_active(key == config.theme)
+            tb.connect("toggled", lambda b, k=key: self._on_swatch_toggled(k, b))
+            self._swatch_buttons[key] = tb
+            swatch_box.pack_start(tb, True, True, 0)
+        row = self._add_row(grid, row, "Color theme", swatch_box)
 
         self.outfit_combo = Gtk.ComboBoxText()
         for key, label in OUTFIT_LABELS.items():
@@ -346,6 +366,12 @@ class PreferencesDialog(Gtk.Dialog):
         grid.attach(self.tilakam_chk, 0, row, 2, 1)
         row += 1
 
+        self.jewelry_chk = Gtk.CheckButton(label="Show temple jewelry (anklet bells & garland)")
+        self.jewelry_chk.set_active(config.show_jewelry)
+        self.jewelry_chk.connect("toggled", self._sync_live_preview)
+        grid.attach(self.jewelry_chk, 0, row, 2, 1)
+        row += 1
+
         self.seasonal_chk = Gtk.CheckButton(label="Seasonal effects in Auto mode")
         self.seasonal_chk.set_active(config.seasonal_outfits)
         self.seasonal_chk.connect("toggled", self._sync_live_preview)
@@ -353,9 +379,17 @@ class PreferencesDialog(Gtk.Dialog):
         row += 1
 
         self.scale_adj = Gtk.Adjustment(value=config.draw_scale, lower=1.0, upper=3.0, step_increment=0.1)
+        scale_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         scale_widget = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.scale_adj)
         scale_widget.set_digits(1)
-        row = self._add_row(grid, row, "Size scale (x)", scale_widget)
+        preset_row = Gtk.Box(spacing=4)
+        for label, val in (("S", 1.2), ("M", 1.7), ("L", 2.0), ("XL", 2.6)):
+            pb = Gtk.Button(label=label)
+            pb.connect("clicked", lambda _b, v=val: self.scale_adj.set_value(v))
+            preset_row.pack_start(pb, True, True, 0)
+        scale_col.pack_start(scale_widget, False, False, 0)
+        scale_col.pack_start(preset_row, False, False, 0)
+        row = self._add_row(grid, row, "Size scale (x)", scale_col)
 
         self.opacity_adj = Gtk.Adjustment(value=int(round(config.opacity * 100)), lower=40, upper=100, step_increment=5)
         opacity_widget = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.opacity_adj)
@@ -398,7 +432,10 @@ class PreferencesDialog(Gtk.Dialog):
 
         self.remember_pos_chk = Gtk.CheckButton(label="Remember dragged position")
         self.remember_pos_chk.set_active(config.remember_position)
-        grid.attach(self.remember_pos_chk, 0, row, 2, 1)
+        grid.attach(self.remember_pos_chk, 0, row, 1, 1)
+        home_btn = Gtk.Button(label="Reset to Home")
+        home_btn.connect("clicked", lambda _b: self._on_reset_home())
+        grid.attach(home_btn, 1, row, 1, 1)
         return grid
 
     def _build_wellness_tab(self, config: PetConfig) -> Gtk.Widget:
@@ -556,6 +593,7 @@ class PreferencesDialog(Gtk.Dialog):
         self._set_selected_theme(cfg.theme)
         self.outfit_combo.set_active_id(cfg.outfit)
         self.tilakam_chk.set_active(cfg.show_tilakam)
+        self.jewelry_chk.set_active(cfg.show_jewelry)
         self.seasonal_chk.set_active(cfg.seasonal_outfits)
         self.scale_adj.set_value(cfg.draw_scale)
         self.opacity_adj.set_value(int(round(cfg.opacity * 100)))
@@ -595,6 +633,7 @@ class PreferencesDialog(Gtk.Dialog):
         updated.theme = self._get_selected_theme()
         updated.outfit = self.outfit_combo.get_active_id() or "auto"
         updated.show_tilakam = self.tilakam_chk.get_active()
+        updated.show_jewelry = self.jewelry_chk.get_active()
         updated.seasonal_outfits = self.seasonal_chk.get_active()
         updated.draw_scale = round(self.scale_adj.get_value(), 2)
         updated.opacity = round(self.opacity_adj.get_value() / 100.0, 2)

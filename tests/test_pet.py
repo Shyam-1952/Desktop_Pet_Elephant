@@ -437,6 +437,30 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         renderer.draw(cr, pet)
         self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
 
+        # v6.0: temple jewelry, contour, ambient tint, goal aura, smooth eyelid & interactive focus pill
+        pet.ghost_mode = False
+        pet.pointer_hovering = False
+        pet.hover_alpha = 0.0
+        pet.reaction = None
+        pet.reaction_text = None
+        pet.undo_ticks_left = 0
+        pet.config.show_jewelry = True
+        pet.config.water_count_today = pet.config.daily_water_goal  # triggers goal aura
+        pet.eyelid_close = 0.55
+        pet.start_focus(25)
+        pet.reaction_text = None
+        renderer.hovered_focus_pill = True
+        cr.new_path()
+        renderer.draw(cr, pet)
+        self.assertIsNotNone(renderer.last_focus_pill_rect)
+        self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
+        # Smooth eyelid eases toward 1.0 when sleeping
+        pet.sleep()
+        for _ in range(15):
+            pet.tick()
+        self.assertGreater(pet.eyelid_close, 0.9)
+
 
 if __name__ == "__main__":
     unittest.main()

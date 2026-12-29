@@ -176,6 +176,7 @@ class DesktopPet(Gtk.Window):
             "outfit",
             "seasonal_outfits",
             "show_tilakam",
+            "show_jewelry",
             "draw_scale",
             "walk_speed",
             "auto_sleep_enabled",
@@ -251,6 +252,7 @@ class DesktopPet(Gtk.Window):
             on_adjust_water_day=self._adjust_water_day,
             on_weekly_summary=self._trigger_weekly_summary,
             on_replay_tips=self._replay_onboarding,
+            on_reset_home=self._go_home_and_save,
             on_close=lambda: setattr(self, "_prefs_dialog", None),
         )
         self._prefs_dialog.show_all()
@@ -441,6 +443,7 @@ class DesktopPet(Gtk.Window):
             self.pet.pointer_hovering = False
             self.pet.hovered_part = None
             self.pet.hovered_quick_btn = None
+        self.renderer.hovered_focus_pill = False
         self.update_input_shape(force=True)
         self._refresh_menu_labels()
         self.queue_draw()
@@ -651,6 +654,7 @@ class DesktopPet(Gtk.Window):
         qbar = self.renderer.last_quick_bar_layout
         undo_lay = self.renderer.last_undo_layout
         tour_lay = self.renderer.last_tour_layout
+        focus_rect = self.renderer.last_focus_pill_rect
         extra_list: list[Rect] = []
         if layout is not None:
             extra_list.append(layout.bubble_rect)
@@ -660,9 +664,12 @@ class DesktopPet(Gtk.Window):
             extra_list.append(undo_lay.pill_rect)
         if tour_lay is not None:
             extra_list.append(tour_lay.pill_rect)
+        if focus_rect is not None:
+            extra_list.append(focus_rect)
 
         include_bubble = bool(
             self.reminders.prompt_active
+            or self.focus.active
             or self.pet.onboarding_step is not None
             or self.pet.undo_ticks_left > 0
             or (self.config.quick_bar_enabled and self.pet.hover_alpha > 0.05)
@@ -732,6 +739,14 @@ class DesktopPet(Gtk.Window):
                         self._run_quick_action(act)
                         return True
 
+            focus_rect = self.renderer.last_focus_pill_rect
+            if focus_rect is not None and focus_rect.contains(event.x, event.y):
+                self.pet.stop_focus()
+                self._refresh_menu_labels()
+                self.update_input_shape(force=True)
+                self.queue_draw()
+                return True
+
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
             if not self.pet.dragging:
                 self._skip_next_release = True
@@ -793,6 +808,7 @@ class DesktopPet(Gtk.Window):
         part = self.geometry.hit_test_part(event.x, event.y, self.pet.direction)
         self.pet.hovered_part = part
         self.pet.hovered_quick_btn = None
+        self.renderer.hovered_focus_pill = False
 
         # Native cursor feedback across tour, reminders, undo, quick bar, and body
         if self.pet.dragging:
@@ -818,6 +834,12 @@ class DesktopPet(Gtk.Window):
                         self.pet.hovered_quick_btn = act
                         over_btn = True
                         break
+            focus_rect = self.renderer.last_focus_pill_rect
+            self.renderer.hovered_focus_pill = bool(
+                focus_rect is not None and focus_rect.contains(event.x, event.y)
+            )
+            if self.renderer.hovered_focus_pill:
+                over_btn = True
             if over_btn:
                 self._set_cursor_name("pointer")
             elif part is not None:
@@ -852,6 +874,7 @@ class DesktopPet(Gtk.Window):
         self.pet.hover_y = 0.0
         self.pet.pointer_hovering = False
         self.pet.hovered_quick_btn = None
+        self.renderer.hovered_focus_pill = False
         if not self.pet.dragging:
             self.pet.hovered_part = None
             self._set_cursor_name("default")
