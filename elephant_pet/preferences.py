@@ -1,35 +1,141 @@
-"""Tabbed GTK3 Preferences dialog with XP, outfits, custom prompts, hotkeys, and CSV export."""
+"""Modern styled GTK3 Preferences with live preview, swatches, interactive chart, and UX controls."""
 
 from __future__ import annotations
 
 import datetime
 import math
-from typing import Callable
+import random
+from typing import Callable, Optional
 
 import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 from .autostart import is_autostart_enabled, set_autostart
 from .config import PetConfig, VALID_HOTKEYS
 from .constants import OUTFIT_LABELS, OUTFIT_UNLOCK_LEVEL, THEMES
+from .geometry import PetGeometry
 from .monitors import MonitorBounds
+from .renderer import ElephantRenderer
+from .state import PetState
+from .theme_css import apply_prefs_css
 
 
-class _HydrationChart(Gtk.DrawingArea):
-    """Crisp Cairo 7-day bar chart showing cups drunk vs. daily goal."""
+def _make_swatch_pixbuf(rgb: tuple[float, float, float], size: int = 14) -> GdkPixbuf.Pixbuf:
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(*rgb)
+    cr.arc(size / 2.0, size / 2.0, size / 2.0 - 1.0, 0, 2 * math.pi)
+    cr.fill_preserve()
+    cr.set_source_rgba(0, 0, 0, 0.25)
+    cr.set_line_width(1.0)
+    cr.stroke()
+    return Gdk.pixbuf_get_from_surface(surf, 0, 0, size, size)
+
+
+class _PetPreviewWidget(Gtk.DrawingArea):
+    """Live animated mini elephant preview inside Preferences."""
 
     def __init__(self, config: PetConfig) -> None:
         super().__init__()
-        self._config = config
-        self.set_size_request(360, 110)
+        self.set_size_request(180, 130)
+        self.get_style_context().add_class("elephant-card")
+        self._cfg = config.copy()
+        self._geo = PetGeometry(scale=1.05)
+        self._pet = PetState(
+            config=self._cfg,
+            geometry=self._geo,
+            screen_w=240,
+            screen_h=180,
+            rng=random.Random(1),
+        )
+        self._pet.onboarding_step = None
+        self._pet.direction = 1
+        self._pet.facing_scale = 1.0
+        self._renderer = ElephantRenderer()
         self.connect("draw", self._on_draw)
+        self.connect("destroy", self._on_destroy)
+        self._timer = GLib.timeout_add(60, self._tick)
+
+    def update_preview(self, theme: str, outfit: str, seasonal: bool, opacity: float) -> None:
+        self._cfg.theme = theme
+        self._cfg.outfit = outfit
+        self._cfg.seasonal_outfits = seasonal
+        self._cfg.opacity = opacity
+        self._cfg.sanitize()
+        self.queue_draw()
+
+    def _tick(self) -> bool:
+        self._pet.tick()
+        self.queue_draw()
+        return True
+
+    def _on_destroy(self, _w: Gtk.Widget) -> None:
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+
+    def _on_draw(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
+        w = widget.get_allocated_width()
+        h = widget.get_allocated_height()
+        cr.save()
+        cr.translate((w - self._geo.win_w) / 2.0, (h - self._geo.win_h) / 2.0 + 10.0)
+        self._renderer.draw(cr, self._pet)
+        cr.restore()
+        return False
+
+
+class _HydrationChart(Gtk.DrawingArea):
+    """Interactive 7-day Cairo bar chart with hover tooltips & click-to-adjust."""
+
+    def __init__(self, config: PetConfig, on_adjust_day: Callable[[str, int], None]) -> None:
+        super().__init__()
+        self._config = config
+        self._on_adjust_day = on_adjust_day
+        self._bar_hits: list[tuple[float, float, str, int]] = []
+        self.set_size_request(380, 114)
+        self.set_has_tooltip(True)
+        self.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK
+        )
+        self.connect("draw", self._on_draw)
+        self.connect("query-tooltip", self._on_query_tooltip)
+        self.connect("button-press-event", self._on_click)
 
     def refresh(self, config: PetConfig) -> None:
         self._config = config
         self.queue_draw()
+
+    def _hit_bar(self, x: float) -> Optional[tuple[str, int]]:
+        for x0, x1, d_str, count in self._bar_hits:
+            if x0 <= x <= x1:
+                return (d_str, count)
+        return None
+
+    def _on_query_tooltip(self, _w, x, _y, _kb, tooltip: Gtk.Tooltip) -> bool:
+        hit = self._hit_bar(x)
+        if hit is None:
+            return False
+        d_str, count = hit
+        goal = self._config.daily_water_goal
+        tooltip.set_text(f"{d_str}: {count} / {goal} cups\nClick +1  ·  Shift+click −1")
+        return True
+
+    def _on_click(self, _w, event: Gdk.EventButton) -> bool:
+        if event.button != 1:
+            return False
+        hit = self._hit_bar(event.x)
+        if hit is None:
+            return False
+        d_str, count = hit
+        delta = -1 if (event.state & Gdk.ModifierType.SHIFT_MASK) else 1
+        self._on_adjust_day(d_str, max(0, count + delta))
+        self.queue_draw()
+        return True
 
     def _on_draw(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
         w = widget.get_allocated_width()
@@ -42,7 +148,7 @@ class _HydrationChart(Gtk.DrawingArea):
         chart_w = max(40.0, w - pad_l - pad_r)
         chart_h = max(30.0, h - pad_t - pad_b)
 
-        cr.set_source_rgba(0.5, 0.54, 0.62, 0.12)
+        cr.set_source_rgba(0.5, 0.54, 0.62, 0.10)
         cr.rectangle(0, 0, w, h)
         cr.fill()
 
@@ -58,12 +164,15 @@ class _HydrationChart(Gtk.DrawingArea):
 
         slot_w = chart_w / max(1, len(history))
         bar_w = min(28.0, slot_w * 0.62)
+        self._bar_hits = []
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
 
         for idx, (d_str, count) in enumerate(history):
-            bx = pad_l + idx * slot_w + (slot_w - bar_w) / 2.0
+            sx = pad_l + idx * slot_w
+            bx = sx + (slot_w - bar_w) / 2.0
             bh = max(2.0, chart_h * (count / max_val)) if count > 0 else 2.0
             by = pad_t + chart_h - bh
+            self._bar_hits.append((sx, sx + slot_w, d_str, count))
 
             if count >= goal:
                 cr.set_source_rgba(0.18, 0.76, 0.46, 0.92)
@@ -83,7 +192,7 @@ class _HydrationChart(Gtk.DrawingArea):
 
             if count > 0:
                 cr.set_font_size(9.5)
-                cr.set_source_rgba(0.25, 0.28, 0.34, 0.92)
+                cr.set_source_rgba(0.28, 0.32, 0.40, 0.95)
                 lbl = str(count)
                 ext = cr.text_extents(lbl)
                 cr.move_to(bx + (bar_w - ext.width) / 2.0 - ext.x_bearing, max(10.0, by - 3.0))
@@ -94,7 +203,7 @@ class _HydrationChart(Gtk.DrawingArea):
             except ValueError:
                 day_lbl = "?"
             cr.set_font_size(9.5)
-            cr.set_source_rgba(0.40, 0.44, 0.52, 0.90)
+            cr.set_source_rgba(0.45, 0.49, 0.58, 0.92)
             ext = cr.text_extents(day_lbl)
             cr.move_to(bx + (bar_w - ext.width) / 2.0 - ext.x_bearing, h - 7.0)
             cr.show_text(day_lbl)
@@ -103,7 +212,7 @@ class _HydrationChart(Gtk.DrawingArea):
 
 
 class PreferencesDialog(Gtk.Dialog):
-    """Compact tabbed settings dialog updating and saving PetConfig cleanly."""
+    """Styled tabbed settings window with live preview, swatches, and interactive stats."""
 
     def __init__(
         self,
@@ -111,11 +220,14 @@ class PreferencesDialog(Gtk.Dialog):
         monitors: list[MonitorBounds],
         on_apply: Callable[[PetConfig], None],
         on_reset_water: Callable[[], None],
+        on_adjust_water_day: Callable[[str, int], None],
         on_weekly_summary: Callable[[], str],
+        on_replay_tips: Callable[[], None],
         on_close: Callable[[], None],
     ) -> None:
         super().__init__(title="Desktop Elephant — Preferences", flags=0)
-        self.set_default_size(450, -1)
+        apply_prefs_css(self)
+        self.set_default_size(470, -1)
         self.set_resizable(False)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_keep_above(True)
@@ -124,7 +236,9 @@ class PreferencesDialog(Gtk.Dialog):
         self._monitors = monitors
         self._on_apply = on_apply
         self._on_reset_water = on_reset_water
+        self._on_adjust_water_day = on_adjust_water_day
         self._on_weekly_summary = on_weekly_summary
+        self._on_replay_tips = on_replay_tips
         self._on_close_cb = on_close
 
         self.add_button("Restore Defaults", Gtk.ResponseType.REJECT)
@@ -162,11 +276,34 @@ class PreferencesDialog(Gtk.Dialog):
             combo.set_active_id("")
         return combo
 
+    def _sync_live_preview(self, *_args) -> None:
+        theme = self._get_selected_theme()
+        outfit = self.outfit_combo.get_active_id() or "auto"
+        seasonal = self.seasonal_chk.get_active()
+        opacity = self.opacity_adj.get_value() / 100.0
+        self._preview.update_preview(theme, outfit, seasonal, opacity)
+
+    def _get_selected_theme(self) -> str:
+        it = self.theme_combo.get_active_iter()
+        if it is None:
+            return "classic"
+        return self._theme_store[it][0]
+
+    def _set_selected_theme(self, key: str) -> None:
+        for row in self._theme_store:
+            if row[0] == key:
+                self.theme_combo.set_active_iter(row.iter)
+                return
+
     def _build_look_tab(self, config: PetConfig) -> Gtk.Widget:
         grid = self._new_grid()
         row = 0
 
-        # XP & Level bar
+        # Live preview widget + XP bar
+        self._preview = _PetPreviewWidget(config)
+        grid.attach(self._preview, 0, row, 2, 1)
+        row += 1
+
         lv = config.pet_level()
         into, need, frac = config.xp_progress()
         xp_text = f"Friendship Level {lv} (MAX)" if need == 0 else f"Friendship Level {lv}  ·  {into}/{need} XP"
@@ -175,10 +312,19 @@ class PreferencesDialog(Gtk.Dialog):
         grid.attach(xp_bar, 0, row, 2, 1)
         row += 1
 
-        self.theme_combo = Gtk.ComboBoxText()
+        # Color-swatch theme dropdown
+        self._theme_store = Gtk.ListStore(str, str, GdkPixbuf.Pixbuf)
         for key, pal in THEMES.items():
-            self.theme_combo.append(key, pal.label)
-        self.theme_combo.set_active_id(config.theme)
+            self._theme_store.append([key, pal.label, _make_swatch_pixbuf(pal.skin)])
+        self.theme_combo = Gtk.ComboBox(model=self._theme_store)
+        pix = Gtk.CellRendererPixbuf()
+        txt = Gtk.CellRendererText()
+        self.theme_combo.pack_start(pix, False)
+        self.theme_combo.add_attribute(pix, "pixbuf", 2)
+        self.theme_combo.pack_start(txt, True)
+        self.theme_combo.add_attribute(txt, "text", 1)
+        self._set_selected_theme(config.theme)
+        self.theme_combo.connect("changed", self._sync_live_preview)
         self.theme_combo.set_hexpand(True)
         row = self._add_row(grid, row, "Color theme", self.theme_combo)
 
@@ -188,23 +334,44 @@ class PreferencesDialog(Gtk.Dialog):
             display = label if config.pet_level() >= req else f"{label} (Lv. {req})"
             self.outfit_combo.append(key, display)
         self.outfit_combo.set_active_id(config.outfit)
+        self.outfit_combo.connect("changed", self._sync_live_preview)
         row = self._add_row(grid, row, "Outfit / accessory", self.outfit_combo)
 
         self.seasonal_chk = Gtk.CheckButton(label="Seasonal outfits in Auto mode (Dec Santa, Oct Witch)")
         self.seasonal_chk.set_active(config.seasonal_outfits)
+        self.seasonal_chk.connect("toggled", self._sync_live_preview)
         grid.attach(self.seasonal_chk, 0, row, 2, 1)
         row += 1
 
         self.scale_adj = Gtk.Adjustment(value=config.draw_scale, lower=1.0, upper=3.0, step_increment=0.1)
         scale_widget = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.scale_adj)
         scale_widget.set_digits(1)
-        scale_widget.set_hexpand(True)
         row = self._add_row(grid, row, "Size scale (x)", scale_widget)
+
+        self.opacity_adj = Gtk.Adjustment(value=int(round(config.opacity * 100)), lower=40, upper=100, step_increment=5)
+        opacity_widget = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.opacity_adj)
+        opacity_widget.set_digits(0)
+        opacity_widget.connect("value-changed", self._sync_live_preview)
+        row = self._add_row(grid, row, "Opacity (%)", opacity_widget)
 
         self.speed_adj = Gtk.Adjustment(value=config.walk_speed, lower=0.25, upper=2.5, step_increment=0.05)
         speed_widget = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.speed_adj)
         speed_widget.set_digits(2)
         row = self._add_row(grid, row, "Walk speed", speed_widget)
+
+        self.bottom_margin_spin = Gtk.SpinButton.new_with_range(0, 160, 4)
+        self.bottom_margin_spin.set_value(config.bottom_margin)
+        row = self._add_row(grid, row, "Bottom dock margin (px)", self.bottom_margin_spin)
+
+        self.quick_bar_chk = Gtk.CheckButton(label="Show floating quick-action bar on hover")
+        self.quick_bar_chk.set_active(config.quick_bar_enabled)
+        grid.attach(self.quick_bar_chk, 0, row, 2, 1)
+        row += 1
+
+        self.snap_chk = Gtk.CheckButton(label="Snap magnetically to screen edges when dragged")
+        self.snap_chk.set_active(config.snap_to_edges)
+        grid.attach(self.snap_chk, 0, row, 2, 1)
+        row += 1
 
         self.auto_sleep_chk = Gtk.CheckButton(label="Auto-sleep when desktop is idle")
         self.auto_sleep_chk.set_active(config.auto_sleep_enabled)
@@ -278,29 +445,28 @@ class PreferencesDialog(Gtk.Dialog):
         qh_box.pack_start(self.quiet_end_spin, True, True, 0)
         row = self._add_row(grid, row, "Quiet hours (0–23)", qh_box)
 
-        streak = config.current_streak()
         self._stats_lbl = Gtk.Label(xalign=0)
-        self._stats_lbl.set_markup(
-            f"<b>Last 7 days</b>  ·  Today: {config.water_count_today}/{config.daily_water_goal}  ·  Streak: {streak}d"
-        )
+        self._refresh_stats_label()
         grid.attach(self._stats_lbl, 0, row, 2, 1)
         row += 1
 
-        self._chart = _HydrationChart(config)
+        self._chart = _HydrationChart(config, self._handle_chart_adjust)
         grid.attach(self._chart, 0, row, 2, 1)
         row += 1
 
-        btn_row = Gtk.Box(spacing=8)
-        summary_btn = Gtk.Button(label="Weekly Summary")
+        btn_row = Gtk.Box(spacing=6)
+        minus_btn = Gtk.Button(label="\u2212 1 Cup")
+        minus_btn.connect("clicked", lambda _b: self._handle_today_delta(-1))
+        plus_btn = Gtk.Button(label="+ 1 Cup")
+        plus_btn.connect("clicked", lambda _b: self._handle_today_delta(1))
+        summary_btn = Gtk.Button(label="Summary")
         summary_btn.connect("clicked", self._handle_weekly_summary)
-        export_btn = Gtk.Button(label="Export CSV")
+        export_btn = Gtk.Button(label="CSV")
         export_btn.connect("clicked", self._handle_export_csv)
-        reset_btn = Gtk.Button(label=f"Reset Today ({config.water_count_today})")
+        reset_btn = Gtk.Button(label="Reset")
         reset_btn.connect("clicked", self._handle_reset_water)
-        self._reset_btn = reset_btn
-        btn_row.pack_start(summary_btn, True, True, 0)
-        btn_row.pack_start(export_btn, True, True, 0)
-        btn_row.pack_start(reset_btn, True, True, 0)
+        for btn in (minus_btn, plus_btn, summary_btn, export_btn, reset_btn):
+            btn_row.pack_start(btn, True, True, 0)
         grid.attach(btn_row, 0, row, 2, 1)
         return grid
 
@@ -342,6 +508,9 @@ class PreferencesDialog(Gtk.Dialog):
         self.hk_toss = self._make_hotkey_combo(config.hotkey_toss_ball)
         row = self._add_row(grid, row, "Fetch ball hotkey", self.hk_toss)
 
+        self.hk_ghost = self._make_hotkey_combo(config.hotkey_ghost)
+        row = self._add_row(grid, row, "Ghost Mode hotkey", self.hk_ghost)
+
         self.printscreen_chk = Gtk.CheckButton(label="Auto-hide on Print Screen")
         self.printscreen_chk.set_active(config.auto_hide_on_printscreen)
         grid.attach(self.printscreen_chk, 0, row, 2, 1)
@@ -350,14 +519,40 @@ class PreferencesDialog(Gtk.Dialog):
         self.autostart_chk = Gtk.CheckButton(label="Launch automatically on login")
         self.autostart_chk.set_active(is_autostart_enabled())
         grid.attach(self.autostart_chk, 0, row, 2, 1)
+        row += 1
+
+        tips_btn = Gtk.Button(label="Replay Quick Tips Tour")
+        tips_btn.connect("clicked", lambda _b: (self._on_replay_tips(), self.destroy()))
+        grid.attach(tips_btn, 0, row, 2, 1)
         return grid
 
+    def _refresh_stats_label(self) -> None:
+        streak = self._config.current_streak()
+        self._stats_lbl.set_markup(
+            f"<b>Last 7 days</b>  ·  Today: {self._config.water_count_today}/{self._config.daily_water_goal}  ·  Streak: {streak}d"
+        )
+
+    def _handle_chart_adjust(self, date_str: str, new_cups: int) -> None:
+        self._on_adjust_water_day(date_str, new_cups)
+        self._refresh_stats_label()
+        self._chart.refresh(self._config)
+
+    def _handle_today_delta(self, delta: int) -> None:
+        new_val = max(0, self._config.water_count_today + delta)
+        self._on_adjust_water_day(self._config.water_date, new_val)
+        self._refresh_stats_label()
+        self._chart.refresh(self._config)
+
     def _load_into_widgets(self, cfg: PetConfig) -> None:
-        self.theme_combo.set_active_id(cfg.theme)
+        self._set_selected_theme(cfg.theme)
         self.outfit_combo.set_active_id(cfg.outfit)
         self.seasonal_chk.set_active(cfg.seasonal_outfits)
         self.scale_adj.set_value(cfg.draw_scale)
+        self.opacity_adj.set_value(int(round(cfg.opacity * 100)))
         self.speed_adj.set_value(cfg.walk_speed)
+        self.bottom_margin_spin.set_value(cfg.bottom_margin)
+        self.quick_bar_chk.set_active(cfg.quick_bar_enabled)
+        self.snap_chk.set_active(cfg.snap_to_edges)
         self.auto_sleep_chk.set_active(cfg.auto_sleep_enabled)
         self.auto_sleep_spin.set_value(cfg.auto_sleep_min)
         self.music_vibe_chk.set_active(cfg.music_vibe_enabled)
@@ -370,6 +565,7 @@ class PreferencesDialog(Gtk.Dialog):
         self.hk_water.set_active_id(cfg.hotkey_log_water)
         self.hk_focus.set_active_id(cfg.hotkey_focus)
         self.hk_toss.set_active_id(cfg.hotkey_toss_ball)
+        self.hk_ghost.set_active_id(cfg.hotkey_ghost)
         self.reminders_chk.set_active(cfg.reminders_enabled)
         self.interval_spin.set_value(cfg.reminder_interval_min)
         self.snooze_spin.set_value(cfg.reminder_snooze_min)
@@ -382,14 +578,19 @@ class PreferencesDialog(Gtk.Dialog):
         self.quiet_start_spin.set_value(cfg.quiet_start_hour)
         self.quiet_end_spin.set_value(cfg.quiet_end_hour)
         self._chart.refresh(cfg)
+        self._sync_live_preview()
 
     def _collect_config(self) -> PetConfig:
         updated = self._config.copy()
-        updated.theme = self.theme_combo.get_active_id() or "classic"
+        updated.theme = self._get_selected_theme()
         updated.outfit = self.outfit_combo.get_active_id() or "auto"
         updated.seasonal_outfits = self.seasonal_chk.get_active()
         updated.draw_scale = round(self.scale_adj.get_value(), 2)
+        updated.opacity = round(self.opacity_adj.get_value() / 100.0, 2)
         updated.walk_speed = round(self.speed_adj.get_value(), 2)
+        updated.bottom_margin = int(self.bottom_margin_spin.get_value())
+        updated.quick_bar_enabled = self.quick_bar_chk.get_active()
+        updated.snap_to_edges = self.snap_chk.get_active()
         updated.auto_sleep_enabled = self.auto_sleep_chk.get_active()
         updated.auto_sleep_min = int(self.auto_sleep_spin.get_value())
         updated.music_vibe_enabled = self.music_vibe_chk.get_active()
@@ -402,6 +603,7 @@ class PreferencesDialog(Gtk.Dialog):
         updated.hotkey_log_water = self.hk_water.get_active_id() or ""
         updated.hotkey_focus = self.hk_focus.get_active_id() or ""
         updated.hotkey_toss_ball = self.hk_toss.get_active_id() or ""
+        updated.hotkey_ghost = self.hk_ghost.get_active_id() or ""
         updated.reminders_enabled = self.reminders_chk.get_active()
         updated.reminder_interval_min = int(self.interval_spin.get_value())
         updated.reminder_snooze_min = int(self.snooze_spin.get_value())
@@ -454,10 +656,7 @@ class PreferencesDialog(Gtk.Dialog):
 
     def _handle_reset_water(self, _btn: Gtk.Button) -> None:
         self._on_reset_water()
-        self._reset_btn.set_label("Reset Today (0)")
-        self._stats_lbl.set_markup(
-            f"<b>Last 7 days</b>  ·  Today: 0/{self._config.daily_water_goal}  ·  Streak: {self._config.current_streak()}d"
-        )
+        self._refresh_stats_label()
         self._chart.refresh(self._config)
 
     def _handle_response(self, _dlg: Gtk.Dialog, response: int) -> None:
@@ -474,6 +673,7 @@ class PreferencesDialog(Gtk.Dialog):
                 water_history=dict(self._config.water_history),
                 last_x=self._config.last_x,
                 last_y=self._config.last_y,
+                onboarding_done=self._config.onboarding_done,
             )
             self._load_into_widgets(defaults)
         else:

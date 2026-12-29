@@ -105,6 +105,15 @@ class PetConfig:
     hotkey_log_water: str = "f10"
     hotkey_focus: str = "f8"
     hotkey_toss_ball: str = "f7"
+    hotkey_ghost: str = "f6"
+
+    # Layout, opacity & UX polish (v5.0)
+    opacity: float = 1.0  # 0.4..1.0
+    bottom_margin: int = 52  # Sits cleanly above Ubuntu dock by default
+    edge_margin: int = 8
+    snap_to_edges: bool = True
+    quick_bar_enabled: bool = True
+    onboarding_done: bool = False
 
     # Water & break reminders
     reminders_enabled: bool = True
@@ -169,6 +178,14 @@ class PetConfig:
         self.hotkey_log_water = _clean_hotkey(self.hotkey_log_water, "f10")
         self.hotkey_focus = _clean_hotkey(self.hotkey_focus, "f8")
         self.hotkey_toss_ball = _clean_hotkey(self.hotkey_toss_ball, "f7")
+        self.hotkey_ghost = _clean_hotkey(self.hotkey_ghost, "f6")
+
+        self.opacity = round(_clamp(self.opacity, 0.4, 1.0, 1.0), 2)
+        self.bottom_margin = _clamp_int(self.bottom_margin, 0, 160, 52)
+        self.edge_margin = _clamp_int(self.edge_margin, 0, 80, 8)
+        self.snap_to_edges = _as_bool(self.snap_to_edges, True)
+        self.quick_bar_enabled = _as_bool(self.quick_bar_enabled, True)
+        self.onboarding_done = _as_bool(self.onboarding_done, False)
 
         self.reminders_enabled = _as_bool(self.reminders_enabled, True)
         self.reminder_interval_min = _clamp_int(self.reminder_interval_min, 5, 180, 30)
@@ -236,6 +253,14 @@ class PetConfig:
         self.pet_xp = max(0, self.pet_xp + max(0, int(amount)))
         new_lv = self.pet_level()
         return (new_lv, new_lv > old_lv)
+
+    def set_day_cups(self, date_str: str, cups: int) -> None:
+        """Manually adjust a specific day's water count (e.g. chart click or +/-)."""
+        clamped = _clamp_int(cups, 0, 200, 0)
+        if date_str == self.water_date:
+            self.water_count_today = clamped
+        self.water_history[date_str] = clamped
+        self._prune_history()
 
     def is_outfit_unlocked(self, outfit: str) -> bool:
         req = OUTFIT_UNLOCK_LEVEL.get(outfit, 1)

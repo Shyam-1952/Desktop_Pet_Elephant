@@ -338,6 +338,103 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         pet.trigger_action("yawn")
         self.assertEqual(pet.mood, MOOD_SLEEPY)
 
+    def test_v5_ui_ux_margins_snap_undo_fade_ghost_and_tour(self) -> None:
+        pet = self._make_pet()
+        geo = pet.geometry
+
+        # Bottom dock margin lifts Home above the dock
+        wps_dock = geo.compute_waypoints(1920, 1080, margin=8, bottom_margin=52)
+        wps_zero = geo.compute_waypoints(1920, 1080, margin=8, bottom_margin=0)
+        self.assertEqual(wps_zero[0][1] - wps_dock[0][1], 52)
+
+        # Magnetic edge snap
+        sx, sy = geo.snap_to_screen_edges(
+            wps_dock[0][0] - 10, wps_dock[0][1] - 10, 1920, 1080, edge_margin=8, bottom_margin=52
+        )
+        self.assertEqual((sx, sy), wps_dock[0])
+
+        # Opacity & Ghost Mode
+        pet.config.opacity = 0.8
+        self.assertAlmostEqual(pet.effective_opacity(), 0.8, places=2)
+        pet.ghost_mode = True
+        self.assertAlmostEqual(pet.effective_opacity(), 0.45, places=2)
+        pet.ghost_mode = False
+
+        # Smooth fade out
+        pet.fade_target = 0.0
+        for _ in range(10):
+            pet.tick()
+        self.assertLess(pet.window_alpha, 0.2)
+        pet.fade_target = 1.0
+        for _ in range(15):
+            pet.tick()
+        self.assertGreater(pet.window_alpha, 0.9)
+
+        # Water log + 4s Undo reverts both cup count and XP
+        start_xp = pet.config.pet_xp
+        pet.confirm_drank_water()
+        self.assertEqual(pet.config.water_count_today, 1)
+        self.assertGreater(pet.undo_ticks_left, 0)
+        self.assertEqual(pet.undo_water_log(), (0, pet.config.daily_water_goal))
+        self.assertEqual(pet.config.pet_xp, start_xp)
+
+        # Manual day adjustment
+        pet.config.set_day_cups("2026-06-14", 7)
+        self.assertEqual(pet.config.water_history["2026-06-14"], 7)
+
+        # First-run onboarding tour
+        self.assertEqual(pet.onboarding_step, 0)
+        self.assertFalse(pet.advance_onboarding())
+        self.assertEqual(pet.onboarding_step, 1)
+        self.assertFalse(pet.advance_onboarding())
+        self.assertTrue(pet.advance_onboarding())
+        self.assertIsNone(pet.onboarding_step)
+        self.assertTrue(pet.config.onboarding_done)
+        pet.replay_onboarding()
+        self.assertEqual(pet.onboarding_step, 0)
+
+        # Render quick-action bar, hover glow, status card, undo pill & tour bubble
+        renderer = ElephantRenderer()
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, geo.win_w, geo.win_h)
+        cr = cairo.Context(surf)
+
+        # Tour bubble
+        cr.new_path()
+        renderer.draw(cr, pet)
+        self.assertIsNotNone(renderer.last_tour_layout)
+        self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
+        # Quick bar + hover glow + status card (when no reaction bubble is active)
+        pet.onboarding_step = None
+        pet.reaction = None
+        pet.reaction_text = None
+        pet.pointer_hovering = True
+        pet.hover_alpha = 1.0
+        pet.hovered_part = "ear"
+        pet.hovered_quick_btn = "water"
+        cr.new_path()
+        renderer.draw(cr, pet)
+        qbar = renderer.last_quick_bar_layout
+        self.assertIsNotNone(qbar)
+        assert qbar is not None
+        self.assertEqual(len(qbar.buttons), 6)
+        self.assertGreaterEqual(qbar.bar_rect.x, 0)
+        self.assertLessEqual(qbar.bar_rect.x + qbar.bar_rect.w, geo.win_w)
+
+        # Undo pill
+        pet.confirm_drank_water()
+        cr.new_path()
+        renderer.draw(cr, pet)
+        self.assertIsNotNone(renderer.last_undo_layout)
+        assert renderer.last_undo_layout is not None
+        self.assertGreaterEqual(renderer.last_undo_layout.pill_rect.x, 0)
+
+        # Ghost opacity path
+        pet.ghost_mode = True
+        cr.new_path()
+        renderer.draw(cr, pet)
+        self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
 
 if __name__ == "__main__":
     unittest.main()

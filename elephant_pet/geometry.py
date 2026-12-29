@@ -129,14 +129,16 @@ class PetGeometry:
         screen_w: int,
         screen_h: int,
         margin: int = EDGE_MARGIN,
+        bottom_margin: Optional[int] = None,
         screen_x: int = 0,
         screen_y: int = 0,
     ) -> list[tuple[float, float]]:
         """Return screen-edge patrol corners starting at bottom-right (Home)."""
+        bm = margin if bottom_margin is None else bottom_margin
         left_x = screen_x + margin - (self.origin_x + LOCAL_LEFT * self.scale)
         right_x = screen_x + screen_w - (self.origin_x + LOCAL_RIGHT * self.scale) - margin
         top_y = screen_y + margin - (self.origin_y + LOCAL_TOP * self.scale)
-        bottom_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale) - margin
+        bottom_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale) - bm
 
         return [
             (right_x, bottom_y),  # 0: Home (bottom-right)
@@ -153,9 +155,39 @@ class PetGeometry:
         screen_h: int,
         screen_x: int = 0,
         screen_y: int = 0,
+        bottom_margin: int = 0,
+        edge_margin: int = 0,
     ) -> tuple[float, float]:
-        min_x = screen_x - (self.origin_x + LOCAL_LEFT * self.scale)
-        max_x = screen_x + screen_w - (self.origin_x + LOCAL_RIGHT * self.scale)
-        min_y = screen_y - (self.origin_y + LOCAL_TOP * self.scale)
-        max_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale)
+        min_x = screen_x + edge_margin - (self.origin_x + LOCAL_LEFT * self.scale)
+        max_x = screen_x + screen_w - (self.origin_x + LOCAL_RIGHT * self.scale) - edge_margin
+        min_y = screen_y + edge_margin - (self.origin_y + LOCAL_TOP * self.scale)
+        max_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale) - bottom_margin
         return (max(min_x, min(max_x, x)), max(min_y, min(max_y, y)))
+
+    def snap_to_screen_edges(
+        self,
+        x: float,
+        y: float,
+        screen_w: int,
+        screen_h: int,
+        screen_x: int = 0,
+        screen_y: int = 0,
+        edge_margin: int = 0,
+        bottom_margin: int = 0,
+        threshold: float = 18.0,
+    ) -> tuple[float, float]:
+        """Magnetically snap pet near screen edges / dock line when dropped."""
+        min_x = screen_x + edge_margin - (self.origin_x + LOCAL_LEFT * self.scale)
+        max_x = screen_x + screen_w - (self.origin_x + LOCAL_RIGHT * self.scale) - edge_margin
+        min_y = screen_y + edge_margin - (self.origin_y + LOCAL_TOP * self.scale)
+        max_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale) - bottom_margin
+        sx, sy = x, y
+        if abs(sx - min_x) <= threshold:
+            sx = min_x
+        elif abs(sx - max_x) <= threshold:
+            sx = max_x
+        if abs(sy - min_y) <= threshold:
+            sy = min_y
+        elif abs(sy - max_y) <= threshold:
+            sy = max_y
+        return (sx, sy)

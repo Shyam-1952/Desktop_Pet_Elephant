@@ -1,27 +1,31 @@
-# Desktop Baby Elephant for Ubuntu (v4.0)
+# Desktop Baby Elephant for Ubuntu (v5.0)
 
 A modular, sculpted-2D desktop baby elephant companion built with Python, GTK3, and Cairo — zero sprites, zero GPU pipeline, zero focus stealing.
 
 ## Highlights
 
-- **Non-intrusive windowing:** Runs as an X11 override-redirect (`Gtk.WindowType.POPUP`) window so GNOME/Mutter excludes it from `_NET_CLIENT_LIST_STACKING` and focus-stealing prevention. Optional `GtkLayerShell` support activates automatically on Wayland when installed.
-- **Single-instance lock & native cursors:** `fcntl.flock` prevents duplicate elephants if autostart + manual run overlap; pointer hand on buttons, open/grabbing hand when hovering or dragging.
-- **Themes, outfits, XP & seasons:**
-  - 5 sculpted palettes (**Classic Gray**, **Pastel Pink**, **Sky Blue**, **Mint Fresh**, **Honey Gold**).
-  - Friendship **XP & levels** (`1`–`10`) unlock bonus outfits (**Cozy Scarf**, **Sprout Leaf**, **Royal Crown**, **Wizard Hat**), plus **Flower Crown**, **Sunglasses**, **Party Hat**, **Ribbon Bow**, **Auto** (cozy **nightcap** + glowing **moon & stars** at night, reading **glasses** during Focus), and seasonal **Santa** (Dec) / **Witch** (Oct) hats.
-- **Playful physics & gestures:**
-  - **Cross-Screen Fetch!** launches a bouncing ball across the entire active monitor — the elephant runs over to catch it.
-  - **Follow Mouse** mode gently trots toward your cursor.
-  - Smooth horizontal turn easing, trunk reach + shrinking food + chewing cheeks, **Dance!**, **Yawn & Stretch**, **Blow Bubbles**, **Toss Ball/Peanut**, confetti bursts, sparkles, dust puffs, and cascading `Zzz`s.
-- **17 bundled `.wav` sounds:** Dedicated synthesized effects for `eat`, `bubbles`, `yawn`, `focus_done`, and `dance` alongside the original 12 sounds.
-- **Desktop awareness:**
-  - **Auto-sleep on idle** via Mutter `IdleMonitor` (or `xprintidle`) with `"Welcome back!"` wake-up.
-  - **Music vibe mode** via `playerctl` / MPRIS — subtle head & ear bob while media plays.
-- **Wellness & Focus Timer:**
-  - Clickable inline **water** (`Drank ✓` / `Later`) and **stretch/eye-break** (`Done ✓` / `Later`) bubbles with customizable messages, **quiet hours**, **daily streaks**, a **7-day Cairo bar chart**, **Weekly Summary**, and **CSV export**.
-  - Built-in **Focus / Pomodoro timer** (`25m` / `50m` / `5m break`) with a compact progress ring pill and chime + confetti completion.
-- **Configurable global hotkeys** (in Preferences): `F9` Hide/Show, `F10` Log Water, `F8` Focus Timer, `F7` Cross-Screen Fetch, plus optional **Print Screen** auto-hide.
-- **Multi-monitor, autostart & optional tray:** Choose Primary, a specific monitor, or All Monitors; manage autostart in Preferences; optional tray icon via `gir1.2-ayatanaappindicator3-0.1`.
+- **Non-intrusive windowing:** Runs as an X11 override-redirect (`Gtk.WindowType.POPUP`) window so GNOME/Mutter excludes it from `_NET_CLIENT_LIST_STACKING` and focus-stealing prevention. Single-instance lock (`fcntl.flock`) prevents duplicates; optional `GtkLayerShell` activates on Wayland when installed.
+- **v5.0 UI/UX craft:**
+  - **Floating quick-action bar** on hover (**Feed · Fetch · Water · Focus · Sleep · Settings**) + compact **status micro-pill** (`Lv. X · cups · streak`).
+  - **Subtle body-part hover glow** and **native cursor feedback** (pointer on buttons, grab/grabbing on pet).
+  - **Live animated preview** & **color-swatch theme picker** inside a modern GTK CSS–styled Preferences window.
+  - **Smooth fades** for `F9` hide/show, hover bar, and bubbles.
+  - **Opacity slider** (`40%`–`100%`) + one-click **Ghost Mode** (`F6`: 45% translucent + full click-through).
+  - **Dock bottom margin** (default `52px`, sits cleanly above the Ubuntu dock) + **magnetic edge snapping** when dragged.
+  - **4-second Undo toast** after logging water, **`−` / `+` buttons**, and **interactive 7-day chart** (hover tooltip + click `+1` / Shift+click `−1`).
+  - **First-run 3-step tips tour** (replayable from Preferences).
+- **Themes, outfits, XP & seasons:** 5 palettes (**Classic Gray**, **Pastel Pink**, **Sky Blue**, **Mint Fresh**, **Honey Gold**); XP levels `1`–`10` unlocking **Cozy Scarf**, **Sprout Leaf**, **Royal Crown**, and **Wizard Hat**; **Auto** mode adds **nightcap + moon & stars** at night, reading **glasses** during Focus, **Santa** (Dec), and **Witch** (Oct) hats.
+- **Playful physics & 17 bundled sounds:** **Cross-Screen Fetch!**, **Follow Mouse**, **Dance!**, **Yawn & Stretch**, **Blow Bubbles**, **Toss Ball/Peanut**, chewing animations, confetti bursts, and 17 `.wav` sound effects (`eat`, `bubbles`, `yawn`, `focus_done`, `dance` + original 12).
+- **Desktop awareness & wellness:** Auto-sleep on idle (`Mutter IdleMonitor` / `xprintidle`), music vibe bob (`playerctl` / MPRIS), **Focus / Pomodoro timer**, inline water & break reminders with custom messages, **quiet hours**, **weekly summary**, **CSV export**, **multi-monitor**, **autostart**, and optional **tray icon** (`gir1.2-ayatanaappindicator3-0.1`).
+
+## Hotkeys (customizable in Preferences)
+
+- **`F9`** — Hide / Show (smooth fade)
+- **`F10`** — Quick-log a water cup
+- **`F8`** — Start / Stop 25-min Focus timer
+- **`F7`** — Cross-Screen Fetch!
+- **`F6`** — Toggle Ghost Mode (click-through)
+- **`Print Screen`** — Best-effort instant auto-hide
 
 ## Install & run
 

@@ -186,6 +186,12 @@ class DesktopPet(Gtk.Window):
             "hotkey_log_water",
             "hotkey_focus",
             "hotkey_toss_ball",
+            "hotkey_ghost",
+            "opacity",
+            "bottom_margin",
+            "edge_margin",
+            "snap_to_edges",
+            "quick_bar_enabled",
             "sounds_enabled",
             "volume",
             "monitor_mode",
@@ -222,6 +228,10 @@ class DesktopPet(Gtk.Window):
             if not self._using_layer_shell:
                 self.move(int(self.pet.x), int(self.pet.y))
             self.update_input_shape(force=True)
+        else:
+            self.pet.refresh_margins()
+            if not self._using_layer_shell:
+                self.move(int(self.pet.x), int(self.pet.y))
 
         self._refresh_menu_labels()
         self._save_config()
@@ -237,10 +247,22 @@ class DesktopPet(Gtk.Window):
             monitors=list_monitors(self._display),
             on_apply=self._apply_preferences,
             on_reset_water=lambda: (self.reminders.reset_today(), self._refresh_menu_labels()),
+            on_adjust_water_day=self._adjust_water_day,
             on_weekly_summary=self._trigger_weekly_summary,
+            on_replay_tips=self._replay_onboarding,
             on_close=lambda: setattr(self, "_prefs_dialog", None),
         )
         self._prefs_dialog.show_all()
+
+    def _adjust_water_day(self, date_str: str, cups: int) -> None:
+        self.config.set_day_cups(date_str, cups)
+        self._save_config()
+        self._refresh_menu_labels()
+
+    def _replay_onboarding(self) -> None:
+        self.pet.replay_onboarding()
+        self._save_config()
+        self.update_input_shape(force=True)
 
     def _trigger_weekly_summary(self) -> str:
         self.reminders.send_weekly_summary(force=True)
@@ -337,6 +359,10 @@ class DesktopPet(Gtk.Window):
         self._mute_item.connect("activate", self._toggle_mute)
         self.menu.append(self._mute_item)
 
+        self._ghost_item = Gtk.MenuItem(label="")
+        self._ghost_item.connect("activate", lambda _w: self.toggle_ghost_mode())
+        self.menu.append(self._ghost_item)
+
         self.menu.append(Gtk.SeparatorMenuItem())
 
         prefs_item = Gtk.MenuItem(label="Preferences\u2026")
@@ -368,6 +394,9 @@ class DesktopPet(Gtk.Window):
         )
         self._mute_item.set_label(
             "Unmute Sounds" if not self.config.sounds_enabled else "Mute Sounds"
+        )
+        self._ghost_item.set_label(
+            "Exit Ghost Mode" if self.pet.ghost_mode else "Ghost Mode (click-through)"
         )
         self.tray.update(
             visible=self.get_visible(),
@@ -404,6 +433,33 @@ class DesktopPet(Gtk.Window):
         if self.reminders.paused:
             self.reminders.dismiss()
         self._refresh_menu_labels()
+
+    def toggle_ghost_mode(self) -> bool:
+        self.pet.ghost_mode = not self.pet.ghost_mode
+        if self.pet.ghost_mode:
+            self.pet.pointer_hovering = False
+            self.pet.hovered_part = None
+            self.pet.hovered_quick_btn = None
+        self.update_input_shape(force=True)
+        self._refresh_menu_labels()
+        self.queue_draw()
+        return False
+
+    def _run_quick_action(self, act: str) -> None:
+        if act == "feed":
+            self.pet.start_feeding(random.choice(("apple", "banana", "carrot")))
+        elif act == "fetch":
+            self.start_cross_screen_fetch()
+        elif act == "water":
+            self._log_water_and_refresh()
+        elif act == "focus":
+            self._toggle_quick_focus()
+        elif act == "sleep":
+            self.pet.wake_up() if self.pet.state == "sleep" else self.pet.sleep()
+        elif act == "prefs":
+            self._open_preferences()
+        self._refresh_menu_labels()
+        self.queue_draw()
 
     def _toggle_mute(self, _w: Optional[Gtk.MenuItem]) -> None:
         self.config.sounds_enabled = not self.config.sounds_enabled
@@ -486,9 +542,12 @@ class DesktopPet(Gtk.Window):
         GLib.timeout_add(safety_ms, self._reveal)
 
     def toggle_hidden(self) -> bool:
-        if self.get_visible():
-            self.hide()
+        if self.get_visible() and self.pet.fade_target > 0.5:
+            # Smooth fade out before hiding
+            self.pet.fade_target = 0.0
         else:
+            self.pet.fade_target = 1.0
+            self.pet.window_alpha = 0.05
             self.show_all()
         self._refresh_menu_labels()
         return False
@@ -533,6 +592,8 @@ class DesktopPet(Gtk.Window):
                     GLib.idle_add(self._toggle_quick_focus)
                 elif self._hotkey_matches(key, self.config.hotkey_toss_ball):
                     GLib.idle_add(self.start_cross_screen_fetch)
+                elif self._hotkey_matches(key, self.config.hotkey_ghost):
+                    GLib.idle_add(self.toggle_ghost_mode)
                 elif (
                     self.config.auto_hide_on_printscreen
                     and key == pynput_keyboard.Key.print_screen
@@ -574,14 +635,42 @@ class DesktopPet(Gtk.Window):
         if win is None:
             return
 
+        if self.pet.ghost_mode:
+            key: tuple = ("ghost",)
+            if not force and key == self._last_input_key:
+                return
+            try:
+                win.input_shape_combine_region(cairo.Region(), 0, 0)
+                self._last_input_key = key
+            except Exception as exc:
+                print("Could not set ghost input shape:", exc)
+            return
+
         layout = self.renderer.last_reminder_layout if self.reminders.prompt_active else None
-        extra: tuple[Rect, ...] = (layout.bubble_rect,) if layout is not None else ()
-        include_bubble = self.reminders.prompt_active
+        qbar = self.renderer.last_quick_bar_layout
+        undo_lay = self.renderer.last_undo_layout
+        tour_lay = self.renderer.last_tour_layout
+        extra_list: list[Rect] = []
+        if layout is not None:
+            extra_list.append(layout.bubble_rect)
+        if qbar is not None:
+            extra_list.append(qbar.bar_rect)
+        if undo_lay is not None:
+            extra_list.append(undo_lay.pill_rect)
+        if tour_lay is not None:
+            extra_list.append(tour_lay.pill_rect)
+
+        include_bubble = bool(
+            self.reminders.prompt_active
+            or self.pet.onboarding_step is not None
+            or self.pet.undo_ticks_left > 0
+            or (self.config.quick_bar_enabled and self.pet.hover_alpha > 0.05)
+        )
         key = (
             self.pet.direction,
             self.geometry.scale,
             include_bubble,
-            layout.bubble_rect.to_int_tuple() if layout is not None else None,
+            tuple(r.to_int_tuple() for r in extra_list),
         )
         if not force and key == self._last_input_key:
             return
@@ -591,7 +680,7 @@ class DesktopPet(Gtk.Window):
             for x, y, w, h in self.geometry.input_shape_rects(
                 direction=self.pet.direction,
                 include_bubble_zone=include_bubble,
-                extra_rects=extra,
+                extra_rects=tuple(extra_list),
             ):
                 region.union(cairo.Region(cairo.RectangleInt(x, y, w, h)))
             win.input_shape_combine_region(region, 0, 0)
@@ -603,19 +692,44 @@ class DesktopPet(Gtk.Window):
     # Mouse input
     # ------------------------------------------------------------------
     def on_button_press(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
-        if event.button == 1 and self.reminders.prompt_active:
-            layout = self.renderer.last_reminder_layout
-            if layout is not None:
-                if layout.yes_rect.contains(event.x, event.y):
-                    self.pet.confirm_reminder()
+        if event.button == 1:
+            tour_lay = self.renderer.last_tour_layout
+            if tour_lay is not None and tour_lay.button_rect.contains(event.x, event.y):
+                finished = self.pet.advance_onboarding()
+                if finished:
                     self._save_config()
-                    self._refresh_menu_labels()
-                    self.update_input_shape(force=True)
-                    return True
-                if layout.snooze_rect.contains(event.x, event.y):
-                    self.pet.snooze_water_reminder()
-                    self.update_input_shape(force=True)
-                    return True
+                self.update_input_shape(force=True)
+                self.queue_draw()
+                return True
+
+            if self.reminders.prompt_active:
+                layout = self.renderer.last_reminder_layout
+                if layout is not None:
+                    if layout.yes_rect.contains(event.x, event.y):
+                        self.pet.confirm_reminder()
+                        self._save_config()
+                        self._refresh_menu_labels()
+                        self.update_input_shape(force=True)
+                        return True
+                    if layout.snooze_rect.contains(event.x, event.y):
+                        self.pet.snooze_water_reminder()
+                        self.update_input_shape(force=True)
+                        return True
+
+            undo_lay = self.renderer.last_undo_layout
+            if undo_lay is not None and undo_lay.button_rect.contains(event.x, event.y):
+                self.pet.undo_water_log()
+                self._save_config()
+                self._refresh_menu_labels()
+                self.update_input_shape(force=True)
+                return True
+
+            qbar = self.renderer.last_quick_bar_layout
+            if qbar is not None:
+                for act, rect in qbar.buttons.items():
+                    if rect.contains(event.x, event.y):
+                        self._run_quick_action(act)
+                        return True
 
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
             if not self.pet.dragging:
@@ -673,20 +787,42 @@ class DesktopPet(Gtk.Window):
         lx, ly = self.geometry.window_to_local(event.x, event.y, self.pet.direction)
         self.pet.hover_x = max(-1.0, min(1.0, (lx - 20.0) / 30.0))
         self.pet.hover_y = max(-1.0, min(1.0, (ly + 10.0) / 28.0))
+        self.pet.pointer_hovering = True
 
-        # Native cursor feedback
+        part = self.geometry.hit_test_part(event.x, event.y, self.pet.direction)
+        self.pet.hovered_part = part
+        self.pet.hovered_quick_btn = None
+
+        # Native cursor feedback across tour, reminders, undo, quick bar, and body
         if self.pet.dragging:
             self._set_cursor_name("grabbing")
-        elif self.reminders.prompt_active and self.renderer.last_reminder_layout is not None:
-            lay = self.renderer.last_reminder_layout
-            if lay.yes_rect.contains(event.x, event.y) or lay.snooze_rect.contains(event.x, event.y):
+        else:
+            over_btn = False
+            tour_lay = self.renderer.last_tour_layout
+            if tour_lay is not None and tour_lay.button_rect.contains(event.x, event.y):
+                over_btn = True
+            rem_lay = self.renderer.last_reminder_layout
+            if rem_lay is not None and (
+                rem_lay.yes_rect.contains(event.x, event.y)
+                or rem_lay.snooze_rect.contains(event.x, event.y)
+            ):
+                over_btn = True
+            undo_lay = self.renderer.last_undo_layout
+            if undo_lay is not None and undo_lay.button_rect.contains(event.x, event.y):
+                over_btn = True
+            qbar = self.renderer.last_quick_bar_layout
+            if qbar is not None:
+                for act, rect in qbar.buttons.items():
+                    if rect.contains(event.x, event.y):
+                        self.pet.hovered_quick_btn = act
+                        over_btn = True
+                        break
+            if over_btn:
                 self._set_cursor_name("pointer")
+            elif part is not None:
+                self._set_cursor_name("grab")
             else:
                 self._set_cursor_name("default")
-        elif self.geometry.hit_test_part(event.x, event.y, self.pet.direction) is not None:
-            self._set_cursor_name("grab")
-        else:
-            self._set_cursor_name("default")
 
         if not self._mouse_pressed or self._using_layer_shell:
             return True
@@ -713,7 +849,10 @@ class DesktopPet(Gtk.Window):
     def on_leave(self, _widget: Gtk.Widget, _event: Gdk.EventCrossing) -> bool:
         self.pet.hover_x = 0.0
         self.pet.hover_y = 0.0
+        self.pet.pointer_hovering = False
+        self.pet.hovered_quick_btn = None
         if not self.pet.dragging:
+            self.pet.hovered_part = None
             self._set_cursor_name("default")
         return False
 
@@ -734,6 +873,11 @@ class DesktopPet(Gtk.Window):
         moved = self.pet.tick()
         if moved and not self._using_layer_shell:
             self.move(int(self.pet.x), int(self.pet.y))
+
+        # Complete smooth F9 fade-out hide once alpha reaches 0
+        if self.pet.fade_target == 0.0 and self.pet.window_alpha <= 0.03 and self.get_visible():
+            self.hide()
+            self._refresh_menu_labels()
 
         self.update_input_shape()
 

@@ -119,9 +119,14 @@ class PetState:
         self._hour_fn = hour_fn or (lambda: datetime.datetime.now().hour)
         self._date_fn = date_fn or datetime.date.today
 
-        # Position & patrol
+        # Position & patrol (respects dock bottom_margin & edge_margin)
         self.walk_waypoints = self.geometry.compute_waypoints(
-            screen_w, screen_h, screen_x=screen_x, screen_y=screen_y
+            screen_w,
+            screen_h,
+            margin=config.edge_margin,
+            bottom_margin=config.bottom_margin,
+            screen_x=screen_x,
+            screen_y=screen_y,
         )
         self.home = self.walk_waypoints[0]
         if (
@@ -130,7 +135,14 @@ class PetState:
             and config.last_y is not None
         ):
             self.x, self.y = self.geometry.clamp_to_screen(
-                float(config.last_x), float(config.last_y), screen_w, screen_h, screen_x, screen_y
+                float(config.last_x),
+                float(config.last_y),
+                screen_w,
+                screen_h,
+                screen_x,
+                screen_y,
+                bottom_margin=config.bottom_margin,
+                edge_margin=config.edge_margin,
             )
         else:
             self.x, self.y = self.home
@@ -195,9 +207,21 @@ class PetState:
         self.last_interaction_ticks = 0
         self.interaction_cooldown_ticks = 0
 
-        # Subtle hover gaze offset
+        # Subtle hover gaze & v5.0 UI/UX state
         self.hover_x = 0.0
         self.hover_y = 0.0
+        self.pointer_hovering = False
+        self.hover_ticks = 0
+        self.hover_alpha = 0.0
+        self.hovered_part: Optional[str] = None
+        self.hovered_quick_btn: Optional[str] = None
+        self.ghost_mode = False
+        self.window_alpha = 1.0
+        self.fade_target = 1.0
+        self.bubble_alpha = 0.0
+        self.undo_ticks_left = 0
+        self.undo_xp_granted = 0
+        self.onboarding_step: Optional[int] = None if config.onboarding_done else 0
 
         # Particles
         self.droplets: list[dict[str, float]] = []
@@ -339,17 +363,34 @@ class PetState:
         self.screen_w = screen_w
         self.screen_h = screen_h
         self.walk_waypoints = geometry.compute_waypoints(
-            screen_w, screen_h, screen_x=screen_x, screen_y=screen_y
+            screen_w,
+            screen_h,
+            margin=self.config.edge_margin,
+            bottom_margin=self.config.bottom_margin,
+            screen_x=screen_x,
+            screen_y=screen_y,
         )
         self.home = self.walk_waypoints[0]
 
         new_x = old_anchor_x - geometry.origin_x
         new_y = old_anchor_y - geometry.win_h
         self.x, self.y = geometry.clamp_to_screen(
-            new_x, new_y, screen_w, screen_h, screen_x, screen_y
+            new_x,
+            new_y,
+            screen_w,
+            screen_h,
+            screen_x,
+            screen_y,
+            bottom_margin=self.config.bottom_margin,
+            edge_margin=self.config.edge_margin,
         )
         if self.one_shot_target is not None:
             self.one_shot_target = self.home
+
+    def refresh_margins(self) -> None:
+        self.update_geometry(
+            self.geometry, self.screen_w, self.screen_h, self.screen_x, self.screen_y
+        )
 
     def set_mood(self, mood: str, ticks: int = 0) -> None:
         if mood in VALID_MOODS:
@@ -383,7 +424,12 @@ class PetState:
         self.last_walk_sound_frame = self.frame
         self.state = STATE_WALK
         self.walk_waypoints = self.geometry.compute_waypoints(
-            self.screen_w, self.screen_h, screen_x=self.screen_x, screen_y=self.screen_y
+            self.screen_w,
+            self.screen_h,
+            margin=self.config.edge_margin,
+            bottom_margin=self.config.bottom_margin,
+            screen_x=self.screen_x,
+            screen_y=self.screen_y,
         )
 
         if abs(self.x - self.home[0]) <= 5 and abs(self.y - self.home[1]) <= 5:
@@ -468,7 +514,12 @@ class PetState:
         self.fetch_target = None
         self.auto_slept_by_idle = False
         self.walk_waypoints = self.geometry.compute_waypoints(
-            self.screen_w, self.screen_h, screen_x=self.screen_x, screen_y=self.screen_y
+            self.screen_w,
+            self.screen_h,
+            margin=self.config.edge_margin,
+            bottom_margin=self.config.bottom_margin,
+            screen_x=self.screen_x,
+            screen_y=self.screen_y,
         )
         self.home = self.walk_waypoints[0]
         self.one_shot_target = self.home
@@ -495,8 +546,26 @@ class PetState:
     def end_drag(self) -> None:
         self.dragging = False
         self.x, self.y = self.geometry.clamp_to_screen(
-            self.x, self.y, self.screen_w, self.screen_h, self.screen_x, self.screen_y
+            self.x,
+            self.y,
+            self.screen_w,
+            self.screen_h,
+            self.screen_x,
+            self.screen_y,
+            bottom_margin=self.config.bottom_margin,
+            edge_margin=self.config.edge_margin,
         )
+        if self.config.snap_to_edges:
+            self.x, self.y = self.geometry.snap_to_screen_edges(
+                self.x,
+                self.y,
+                self.screen_w,
+                self.screen_h,
+                screen_x=self.screen_x,
+                screen_y=self.screen_y,
+                edge_margin=self.config.edge_margin,
+                bottom_margin=self.config.bottom_margin,
+            )
         self.walk_stop_phase = self.leg_phase
         self.state = STATE_STAND
         self.impulse_squash(1.10, 0.90)
@@ -694,7 +763,38 @@ class PetState:
         else:
             self.sound.play("click")
         self.award_xp(XP_WATER)
+        self.undo_ticks_left = 100  # 4 s undo window
+        self.undo_xp_granted = XP_WATER
         return (count, goal, hit_goal)
+
+    def undo_water_log(self) -> tuple[int, int]:
+        """Revert the most recent water log during the 4 s Undo window."""
+        self.undo_ticks_left = 0
+        count, goal = self.reminders.undo_last_water()
+        if self.undo_xp_granted > 0:
+            self.config.pet_xp = max(0, self.config.pet_xp - self.undo_xp_granted)
+            self.undo_xp_granted = 0
+        self.start_reaction("head_tickled", f"Undone ({count}/{goal})")
+        return (count, goal)
+
+    def advance_onboarding(self) -> bool:
+        """Advance first-run tip tour. Returns True when tour completes."""
+        if self.onboarding_step is None:
+            return True
+        if self.onboarding_step >= 2:
+            self.onboarding_step = None
+            self.config.onboarding_done = True
+            return True
+        self.onboarding_step += 1
+        return False
+
+    def replay_onboarding(self) -> None:
+        self.onboarding_step = 0
+        self.config.onboarding_done = False
+
+    def effective_opacity(self) -> float:
+        base = 0.45 if self.ghost_mode else self.config.opacity
+        return max(0.0, min(1.0, base * self.window_alpha))
 
     def snooze_water_reminder(self) -> int:
         minutes = self.reminders.snooze()
@@ -834,6 +934,37 @@ class PetState:
         self.facing_scale += (target_facing - self.facing_scale) * 0.28
         if abs(target_facing - self.facing_scale) < 0.02:
             self.facing_scale = target_facing
+
+        # Smooth window fade (F9 hide/show) & bubble/hover fades
+        self.window_alpha += (self.fade_target - self.window_alpha) * 0.28
+        if abs(self.fade_target - self.window_alpha) < 0.02:
+            self.window_alpha = self.fade_target
+
+        has_bubble = bool(
+            self.reminders.prompt_active
+            or self.reaction_text
+            or self.undo_ticks_left > 0
+            or self.onboarding_step is not None
+        )
+        b_target = 1.0 if has_bubble else 0.0
+        self.bubble_alpha += (b_target - self.bubble_alpha) * 0.30
+        if abs(b_target - self.bubble_alpha) < 0.02:
+            self.bubble_alpha = b_target
+
+        if self.pointer_hovering and not self.dragging and not self.ghost_mode:
+            self.hover_ticks = min(60, self.hover_ticks + 1)
+            self.hover_alpha = min(1.0, self.hover_alpha + 0.16)
+        else:
+            self.hover_ticks = 0
+            self.hover_alpha = max(0.0, self.hover_alpha - 0.14)
+            if self.hover_alpha <= 0.01:
+                self.hovered_part = None
+                self.hovered_quick_btn = None
+
+        if self.undo_ticks_left > 0:
+            self.undo_ticks_left -= 1
+            if self.undo_ticks_left <= 0:
+                self.undo_xp_granted = 0
 
         # Focus timer completion
         finished_mode = self.focus.poll_completed()
@@ -1032,6 +1163,8 @@ class PetState:
                 self.screen_h,
                 self.screen_x,
                 self.screen_y,
+                bottom_margin=self.config.bottom_margin,
+                edge_margin=self.config.edge_margin,
             )
             dist = math.hypot(tx - self.x, ty - self.y)
             stop_dist = 42.0 * self.geometry.scale

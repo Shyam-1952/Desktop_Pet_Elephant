@@ -193,6 +193,22 @@ class WaterReminderController:
         self.prompt_active = False
         self.prompt_ticks_left = 0
 
+    def undo_last_water(self) -> tuple[int, int]:
+        """Decrement today's cup count by 1 (floored at 0)."""
+        self.check_date_rollover()
+        if self.config.water_count_today > 0:
+            self.config.water_count_today -= 1
+            self.config.sync_today_history()
+            self._save()
+        return (self.config.water_count_today, self.config.daily_water_goal)
+
+    def adjust_today(self, delta: int) -> tuple[int, int]:
+        self.check_date_rollover()
+        self.config.water_count_today = max(0, self.config.water_count_today + int(delta))
+        self.config.sync_today_history()
+        self._save()
+        return (self.config.water_count_today, self.config.daily_water_goal)
+
     def reset_today(self) -> None:
         self.config.water_date = self._today_fn()
         self.config.water_count_today = 0

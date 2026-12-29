@@ -51,6 +51,26 @@ class ReminderBubbleLayout:
     snooze_rect: Rect
 
 
+@dataclass
+class QuickBarLayout:
+    bar_rect: Rect
+    buttons: dict[str, Rect]
+
+
+@dataclass
+class ActionPillLayout:
+    pill_rect: Rect
+    button_rect: Rect
+
+
+QUICK_BAR_ACTIONS = ("feed", "fetch", "water", "focus", "sleep", "prefs")
+TOUR_MESSAGES = (
+    "Hi! Drag me anywhere on screen.",
+    "Right-click me for toys & Focus.",
+    "Hover for tools. F9 hides me!",
+)
+
+
 def _rounded_rect_path(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
     r = max(0.0, min(r, w / 2.0, h / 2.0))
     cr.new_path()
@@ -154,6 +174,26 @@ class ElephantRenderer:
 
     def __init__(self) -> None:
         self.last_reminder_layout: ReminderBubbleLayout | None = None
+        self.last_quick_bar_layout: QuickBarLayout | None = None
+        self.last_undo_layout: ActionPillLayout | None = None
+        self.last_tour_layout: ActionPillLayout | None = None
+
+    def compute_quick_bar_layout(self, pet: PetState) -> QuickBarLayout:
+        geo = pet.geometry
+        scale = geo.scale
+        btn_size = max(19.0, 11.2 * scale)
+        gap = max(3.0, 1.8 * scale)
+        pad_x = max(5.0, 3.0 * scale)
+        pad_y = max(3.5, 2.0 * scale)
+        count = len(QUICK_BAR_ACTIONS)
+        bar_w = count * btn_size + (count - 1) * gap + pad_x * 2
+        bar_h = btn_size + pad_y * 2
+        bx = max(4.0, min(geo.win_w - bar_w - 4.0, geo.origin_x - bar_w / 2.0))
+        by = max(4.0, geo.origin_y - 46.0 * scale - bar_h)
+        buttons: dict[str, Rect] = {}
+        for idx, act in enumerate(QUICK_BAR_ACTIONS):
+            buttons[act] = Rect(bx + pad_x + idx * (btn_size + gap), by + pad_y, btn_size, btn_size)
+        return QuickBarLayout(Rect(bx, by, bar_w, bar_h), buttons)
 
     def compute_reminder_layout(self, pet: PetState, cr: cairo.Context) -> ReminderBubbleLayout:
         geo = pet.geometry
@@ -200,6 +240,18 @@ class ElephantRenderer:
         cr.set_operator(cairo.OPERATOR_CLEAR)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
+
+        eff_alpha = pet.effective_opacity()
+        if eff_alpha <= 0.01:
+            self.last_reminder_layout = None
+            self.last_quick_bar_layout = None
+            self.last_undo_layout = None
+            self.last_tour_layout = None
+            return
+
+        use_group = eff_alpha < 0.999
+        if use_group:
+            cr.push_group()
 
         pal = get_theme(pet.config.theme)
         geo = pet.geometry
@@ -303,21 +355,44 @@ class ElephantRenderer:
         self._draw_hearts(cr, pet)
         self._draw_sparkles(cr, pet)
         self._draw_confetti(cr, pet)
+        if pet.hovered_part and pet.hover_alpha > 0.05 and not pet.dragging:
+            self._draw_hover_glow(cr, pet.hovered_part, pet.hover_alpha)
         cr.restore()
 
-        # Crisp unmirrored window-space overlays
-        if pet.reminders.prompt_active:
+        # Crisp unmirrored window-space overlays (priority order)
+        self.last_reminder_layout = None
+        self.last_quick_bar_layout = None
+        self.last_undo_layout = None
+        self.last_tour_layout = None
+
+        if pet.onboarding_step is not None and not pet.reminders.prompt_active:
+            self.last_tour_layout = self._draw_tour_bubble(cr, pet)
+        elif pet.reminders.prompt_active:
             self.last_reminder_layout = self.compute_reminder_layout(pet, cr)
             self._draw_reminder_bubble(cr, pet, self.last_reminder_layout)
-        else:
-            self.last_reminder_layout = None
-            if pet.reaction_text:
-                self._draw_speech_bubble(cr, pet, pet.reaction_text)
-            elif pet.focus.active:
-                self._draw_focus_pill(cr, pet)
+        elif pet.undo_ticks_left > 0:
+            self.last_undo_layout = self._draw_undo_pill(cr, pet)
+        elif pet.reaction_text:
+            self._draw_speech_bubble(cr, pet, pet.reaction_text)
+        elif pet.config.quick_bar_enabled and pet.hover_alpha > 0.05 and not pet.ghost_mode:
+            self.last_quick_bar_layout = self.compute_quick_bar_layout(pet)
+            self._draw_quick_bar(cr, pet, self.last_quick_bar_layout)
+            self._draw_status_micro_pill(cr, pet, self.last_quick_bar_layout.bar_rect)
+        elif pet.focus.active:
+            self._draw_focus_pill(cr, pet)
 
-        if pet.action in GESTURE_ICONS and not pet.reminders.prompt_active and not pet.focus.active:
+        if (
+            pet.action in GESTURE_ICONS
+            and not pet.reminders.prompt_active
+            and not pet.focus.active
+            and self.last_quick_bar_layout is None
+            and self.last_tour_layout is None
+        ):
             self._draw_icon_badge(cr, pet, pet.action)
+
+        if use_group:
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(eff_alpha)
 
     # ------------------------------------------------------------------
     # Motion helpers
@@ -1537,3 +1612,245 @@ class ElephantRenderer:
             cr.close_path()
             cr.fill()
         cr.restore()
+
+    # ------------------------------------------------------------------
+    # v5.0 UI/UX overlays (hover glow, quick bar, status card, undo, tour)
+    # ------------------------------------------------------------------
+    def _draw_hover_glow(self, cr: cairo.Context, part: str, alpha: float) -> None:
+        spots = {
+            "head": (18.0, -10.0, 21.0),
+            "ear": (-8.0, -10.0, 22.0),
+            "trunk": (36.0, 12.0, 15.0),
+            "body": (-4.0, 21.0, 28.0),
+            "tail": (-36.0, 24.0, 13.0),
+            "foot": (2.0, 42.0, 18.0),
+        }
+        spot = spots.get(part)
+        if spot is None:
+            return
+        cx, cy, r = spot
+        cr.save()
+        grad = cairo.RadialGradient(cx, cy, 2.0, cx, cy, r)
+        grad.add_color_stop_rgba(0.0, 1.0, 0.98, 0.88, 0.26 * alpha)
+        grad.add_color_stop_rgba(1.0, 1.0, 0.98, 0.88, 0.0)
+        cr.set_source(grad)
+        cr.new_path()
+        cr.arc(cx, cy, r, 0, 2 * math.pi)
+        cr.fill()
+        cr.restore()
+
+    def _draw_quick_bar(self, cr: cairo.Context, pet: PetState, layout: QuickBarLayout) -> None:
+        a = max(0.0, min(1.0, pet.hover_alpha))
+        b = layout.bar_rect
+        r = b.h / 2.0
+
+        cr.save()
+        _rounded_rect_path(cr, b.x + 1.0, b.y + 2.0, b.w, b.h, r)
+        cr.set_source_rgba(0, 0, 0, 0.24 * a)
+        cr.fill()
+
+        _rounded_rect_path(cr, b.x, b.y, b.w, b.h, r)
+        cr.set_source_rgba(0.11, 0.13, 0.18, 0.90 * a)
+        cr.fill_preserve()
+        cr.set_source_rgba(1, 1, 1, 0.22 * a)
+        cr.set_line_width(1.0)
+        cr.stroke()
+
+        for act, rect in layout.buttons.items():
+            if pet.hovered_quick_btn == act:
+                cr.set_source_rgba(1, 1, 1, 0.20 * a)
+                cr.new_path()
+                cr.arc(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w / 2.0, 0, 2 * math.pi)
+                cr.fill()
+            self._draw_quick_icon(cr, act, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w * 0.30, a)
+        cr.restore()
+
+    def _draw_quick_icon(
+        self, cr: cairo.Context, act: str, cx: float, cy: float, u: float, a: float
+    ) -> None:
+        cr.save()
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        if act == "feed":
+            cr.set_source_rgba(0.96, 0.34, 0.34, a)
+            cr.new_path()
+            cr.arc(cx, cy + u * 0.15, u * 0.85, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(0.32, 0.80, 0.40, a)
+            cr.new_path()
+            cr.arc(cx + u * 0.35, cy - u * 0.80, u * 0.35, 0, 2 * math.pi)
+            cr.fill()
+        elif act == "fetch":
+            cr.set_source_rgba(0.98, 0.72, 0.24, a)
+            cr.new_path()
+            cr.arc(cx, cy, u * 0.90, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(1, 1, 1, 0.75 * a)
+            cr.set_line_width(1.2)
+            cr.new_path()
+            cr.arc(cx, cy, u * 0.75, -0.5, 0.9)
+            cr.stroke()
+        elif act == "water":
+            cr.set_source_rgba(0.36, 0.78, 0.99, a)
+            cr.new_path()
+            cr.move_to(cx, cy - u * 1.05)
+            cr.curve_to(cx + u * 0.95, cy + u * 0.05, cx + u * 0.85, cy + u * 0.95, cx, cy + u * 0.95)
+            cr.curve_to(cx - u * 0.85, cy + u * 0.95, cx - u * 0.95, cy + u * 0.05, cx, cy - u * 1.05)
+            cr.close_path()
+            cr.fill()
+        elif act == "focus":
+            cr.set_source_rgba(0.45, 0.88, 0.62, a)
+            cr.set_line_width(1.5)
+            cr.new_path()
+            cr.arc(cx, cy, u * 0.86, 0, 2 * math.pi)
+            cr.stroke()
+            cr.new_path()
+            cr.move_to(cx, cy - u * 0.45)
+            cr.line_to(cx, cy)
+            cr.line_to(cx + u * 0.35, cy + u * 0.22)
+            cr.stroke()
+        elif act == "sleep":
+            cr.set_source_rgba(0.98, 0.90, 0.56, a)
+            cr.push_group()
+            cr.new_path()
+            cr.arc(cx, cy, u * 0.86, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_operator(cairo.OPERATOR_DEST_OUT)
+            cr.new_path()
+            cr.arc(cx + u * 0.42, cy - u * 0.26, u * 0.72, 0, 2 * math.pi)
+            cr.fill()
+            cr.pop_group_to_source()
+            cr.paint()
+        elif act == "prefs":
+            cr.set_source_rgba(0.84, 0.87, 0.92, a)
+            cr.set_line_width(1.4)
+            cr.new_path()
+            cr.arc(cx, cy, u * 0.52, 0, 2 * math.pi)
+            cr.stroke()
+            for i in range(6):
+                ang = i * math.pi / 3.0
+                cr.new_path()
+                cr.move_to(cx + math.cos(ang) * u * 0.62, cy + math.sin(ang) * u * 0.62)
+                cr.line_to(cx + math.cos(ang) * u * 0.98, cy + math.sin(ang) * u * 0.98)
+                cr.stroke()
+        cr.restore()
+
+    def _draw_status_micro_pill(self, cr: cairo.Context, pet: PetState, bar_rect: Rect) -> None:
+        a = max(0.0, min(1.0, pet.hover_alpha))
+        lv = pet.config.pet_level()
+        text = f"Lv.{lv} · {pet.reminders.progress_label()}"
+        if pet.focus.active:
+            text += f" · {pet.focus.formatted_remaining()}"
+        font_sz = max(8.5, 4.7 * pet.geometry.scale)
+
+        cr.save()
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(font_sz)
+        ext = cr.text_extents(text)
+        pw = ext.width + 12.0
+        ph = ext.height + 7.0
+        px = max(4.0, min(pet.geometry.win_w - pw - 4.0, pet.geometry.origin_x - pw / 2.0))
+        py = bar_rect.y + bar_rect.h + 4.0
+        _rounded_rect_path(cr, px, py, pw, ph, ph / 2.0)
+        cr.set_source_rgba(0.11, 0.13, 0.18, 0.78 * a)
+        cr.fill()
+        cr.set_source_rgba(0.95, 0.97, 1.0, 0.94 * a)
+        cr.new_path()
+        cr.move_to(px + (pw - ext.width) / 2.0 - ext.x_bearing, py + (ph - ext.height) / 2.0 - ext.y_bearing)
+        cr.show_text(text)
+        cr.restore()
+
+    def _draw_undo_pill(self, cr: cairo.Context, pet: PetState) -> ActionPillLayout:
+        geo = pet.geometry
+        scale = geo.scale
+        msg = f"Logged {pet.config.water_count_today}/{pet.config.daily_water_goal}"
+        btn_lbl = "Undo"
+        font_sz = max(9.5, 5.5 * scale)
+
+        cr.save()
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(font_sz)
+        m_ext = cr.text_extents(msg)
+        b_ext = cr.text_extents(btn_lbl)
+        btn_w = b_ext.width + 12.0
+        btn_h = max(17.0, 9.2 * scale)
+        pw = m_ext.width + 10.0 + btn_w + 14.0
+        ph = btn_h + 10.0
+        px = max(4.0, min(geo.win_w - pw - 4.0, geo.origin_x - pw / 2.0))
+        py = max(4.0, geo.origin_y - 46.0 * scale - ph)
+
+        _rounded_rect_path(cr, px, py, pw, ph, ph / 2.0)
+        cr.set_source_rgba(0.12, 0.16, 0.22, 0.93)
+        cr.fill_preserve()
+        cr.set_source_rgba(0.24, 0.78, 0.50, 0.75)
+        cr.set_line_width(1.2)
+        cr.stroke()
+
+        cr.set_source_rgb(1, 1, 1)
+        cr.new_path()
+        cr.move_to(px + 9.0 - m_ext.x_bearing, py + (ph - m_ext.height) / 2.0 - m_ext.y_bearing)
+        cr.show_text(msg)
+
+        btn_rect = Rect(px + pw - btn_w - 5.0, py + (ph - btn_h) / 2.0, btn_w, btn_h)
+        _rounded_rect_path(cr, btn_rect.x, btn_rect.y, btn_rect.w, btn_rect.h, btn_h / 2.0)
+        cr.set_source_rgba(0.95, 0.36, 0.40, 0.92)
+        cr.fill()
+        cr.set_source_rgb(1, 1, 1)
+        cr.new_path()
+        cr.move_to(
+            btn_rect.x + (btn_rect.w - b_ext.width) / 2.0 - b_ext.x_bearing,
+            btn_rect.y + (btn_rect.h - b_ext.height) / 2.0 - b_ext.y_bearing,
+        )
+        cr.show_text(btn_lbl)
+        cr.restore()
+        return ActionPillLayout(Rect(px, py, pw, ph), btn_rect)
+
+    def _draw_tour_bubble(self, cr: cairo.Context, pet: PetState) -> ActionPillLayout:
+        geo = pet.geometry
+        scale = geo.scale
+        step = max(0, min(len(TOUR_MESSAGES) - 1, pet.onboarding_step or 0))
+        msg = TOUR_MESSAGES[step]
+        btn_lbl = "Got it!" if step == len(TOUR_MESSAGES) - 1 else "Next \u2192"
+        font_sz = max(9.5, 5.4 * scale)
+
+        cr.save()
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(font_sz)
+        m_ext = cr.text_extents(msg)
+        b_ext = cr.text_extents(btn_lbl)
+
+        btn_w = b_ext.width + 14.0
+        btn_h = max(17.0, 9.2 * scale)
+        pw = max(m_ext.width, btn_w) + 18.0
+        ph = m_ext.height + btn_h + 18.0
+        px = max(4.0, min(geo.win_w - pw - 4.0, geo.origin_x - pw / 2.0))
+        py = 4.0
+
+        _rounded_rect_path(cr, px + 1.2, py + 2.0, pw, ph, 10.0)
+        cr.set_source_rgba(0, 0, 0, 0.22)
+        cr.fill()
+        _rounded_rect_path(cr, px, py, pw, ph, 10.0)
+        cr.set_source_rgba(0.28, 0.34, 0.72, 0.96)
+        cr.fill_preserve()
+        cr.set_source_rgba(1, 1, 1, 0.70)
+        cr.set_line_width(1.1)
+        cr.stroke()
+
+        cr.set_source_rgb(1, 1, 1)
+        cr.new_path()
+        cr.move_to(px + (pw - m_ext.width) / 2.0 - m_ext.x_bearing, py + 7.0 - m_ext.y_bearing)
+        cr.show_text(msg)
+
+        btn_rect = Rect(px + (pw - btn_w) / 2.0, py + ph - btn_h - 6.0, btn_w, btn_h)
+        _rounded_rect_path(cr, btn_rect.x, btn_rect.y, btn_rect.w, btn_rect.h, btn_h / 2.0)
+        cr.set_source_rgba(1, 1, 1, 0.24)
+        cr.fill()
+        cr.set_source_rgb(1, 1, 1)
+        cr.new_path()
+        cr.move_to(
+            btn_rect.x + (btn_rect.w - b_ext.width) / 2.0 - b_ext.x_bearing,
+            btn_rect.y + (btn_rect.h - b_ext.height) / 2.0 - b_ext.y_bearing,
+        )
+        cr.show_text(btn_lbl)
+        cr.restore()
+        return ActionPillLayout(Rect(px, py, pw, ph), btn_rect)
