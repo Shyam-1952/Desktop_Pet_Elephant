@@ -1,67 +1,66 @@
-# Desktop Baby Elephant for Ubuntu (Shaded 2D)
+# Desktop Baby Elephant for Ubuntu (v2.0)
 
-Back on the Cairo 2D renderer — the one that's run reliably through
-every earlier version on this machine — after the true-3D OpenGL
-attempt turned out to render as a blank box and broke right-click/quit
-on this setup (GLArea + Overlay + input-shape didn't cooperate here,
-with no crash/error to debug from). Rather than keep guessing blind
-against a display I can't see, this version goes back to what's proven
-to actually work, with radial-gradient shading (light-to-dark on every
-shape, plus a soft contact shadow) added for a more sculpted, dimensional
-look than the flat cartoon had.
+A lightweight, modular, shaded-2D desktop baby elephant built with Python, GTK3, and Cairo — zero sprites, zero GPU pipeline, zero focus stealing.
 
-Gestures still really move the trunk and ears (they're vector shapes
-with control points, not a static image) — it's just not literal
-rotatable 3D geometry.
+## Highlights
 
-## 1. Install dependencies (one-time)
+- **Non-intrusive windowing:** Runs as an X11 override-redirect (`Gtk.WindowType.POPUP`) window so GNOME/Mutter excludes it from `_NET_CLIENT_LIST_STACKING` and focus-stealing prevention. New apps, tabs, and dialogs always open directly in front.
+- **Click-through mask:** Only the elephant (and its active reminder bubble) receives clicks; the mask mirrors automatically and scales dynamically from a single geometry source of truth.
+- **Sculpted Cairo 2D art:** Radial-gradient shading, warm pink inner ears, trunk crease lines, crown & tail tufts, toenails, smooth squash & stretch, dynamic contact shadow, dust puffs, musical notes, hearts, sparkles, cascading `Zzz`s, and subtle hover eye tracking.
+- **Interactive & expressive:**
+  - Click the **head, ear, trunk, body, tail, or feet** for distinct reactions.
+  - **Double-click** for a surprise jump + sparkle burst.
+  - **Drag** anywhere on screen (remembers position if enabled).
+  - Mood shifts with interactions and time of day (morning / day / evening / night) with idle fidgets, blinking, and breathing.
+- **Inline water reminder & hydration tracker:** Shows a clickable ocean-blue bubble right above the elephant (**Drank ✓** / **Later**) plus a desktop notification, tracks daily cups against your goal, auto-resets at midnight, and pauses automatically while sleeping.
+- **Live Preferences dialog:** Adjust size scale (`1.0×`–`3.0×`), walk speed, sound mute/volume (`paplay --volume`), reminder interval, snooze duration, daily goal, remembered position, and Print Screen auto-hide — saved atomically to `~/.config/desktop-pet-elephant/config.json`.
+- **Screenshot-friendly:** Press **`F9`** anytime to toggle visibility; optional best-effort auto-hide on **Print Screen**.
+
+## Install & run
 
 ```bash
 chmod +x install.sh
 ./install.sh
-```
-
-`python3-opengl` is **no longer needed** — this version doesn't touch
-OpenGL at all.
-
-## 2. Run it
-
-```bash
 python3 desktop_pet.py
 ```
 
-## Behavior
+## Context menu (right-click)
 
-- Sits at the bottom-right corner by default; only moves via drag or
-  the menu's **Walk** (patrols all four screen edges).
-- **Only the elephant's own area is clickable** — elsewhere in the
-  window, clicks pass straight through to your desktop. The click-through
-  mask mirrors automatically when the elephant turns left or right.
-- **Interactive clicks:** Click the head, ear, trunk, body, tail, or
-  feet for part-specific reactions; double-click for a surprise jump.
-- Right-click for the menu:
-  - States: **Walk / Stand / Sit / Sleep / Wake Up / Go Home**
-  - Feeding: **Feed Apple / Feed Banana / Feed Carrot**
-  - Gestures: **Wave Trunk / Flap Ears / Spray Water / Trumpet!**
-  - Utilities: **Remind me now**, **Hide (for screenshot)**, **Quit**
-- **Mood, time-of-day & audio:** Mood shifts with interactions and time
-  of day (morning/day/evening/night), with random idle movements,
-  blinking, breathing, and `.wav` sound effects from `sounds/` via `paplay`.
-- **`F9`** instantly hides/shows it (for taking screenshots without it
-  in frame).
-- Best-effort auto-hide on Print Screen.
-- **Water reminder:** Every 30 minutes (`:00`, `:30`, paused while
-  sleeping) — speech bubble + desktop notification, followed by a
-  "Did you drink water?" prompt after 10 seconds. Choosing **No** (or
-  closing the dialog) snoozes the reminder for 2 minutes.
+- **States:** Walk / Stand / Sit / Sleep / Wake Up / Go Home
+- **Feed:** Apple / Banana / Carrot
+- **Gestures:** Wave Trunk / Flap Ears / Spray Water / Trumpet!
+- **Hydration & controls:** Log Cup (`X / Y cups today`), Remind me now, Pause/Resume Reminders, Mute/Unmute Sounds
+- **Utilities:** Preferences…, Hide (for screenshot), Quit
 
-## Notes / troubleshooting
+## Architecture
 
-- **Click-through relies on X11** (confirmed you're on `x11` — good,
-  this should work).
-- **Transparency needs a compositor** — GNOME has one on by default.
-- **No notification popup?** Check `libnotify-bin` is installed.
-- **No sound?** Check `pulseaudio-utils` (provides `paplay`) is installed.
-- If anything still looks or behaves oddly, run it from a terminal
-  (not backgrounded with `nohup ... &`) so any warning/error prints
-  directly where you can see and share it.
+```text
+desktop_pet.py                # Thin launcher (compatible with existing autostart entries)
+elephant_pet/
+  constants.py                # Palette, states, moods, and animation tuning
+  config.py                   # Validated, atomic JSON persistence
+  geometry.py                 # Single source of truth for transforms, hitboxes, input shapes, patrol
+  audio.py                    # Debounced paplay sound manager with linear volume & mute
+  reminders.py                # Water reminder scheduler, snooze, and daily hydration tracker
+  state.py                    # Pure headless pet state machine (no GTK dependency)
+  renderer.py                 # Sculpted Cairo 2D renderer + inline reminder bubble layout
+  preferences.py              # Non-blocking GTK3 Preferences window
+  app.py                      # GTK3/X11 window shell, input handling, and hotkeys
+tests/
+  test_pet.py                 # Unit tests + headless Cairo rendering verification
+sounds/                       # 12 bundled .wav sound effects
+```
+
+## Running tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## Notes & troubleshooting
+
+- **X11 vs Wayland:** Global hotkeys (`pynput`), override-redirect layering, and X11 input-shape click-through work best on X11. On Wayland, the app degrades gracefully with a console notice.
+- **No transparency?** Ensure your desktop compositor is enabled (on by default in GNOME).
+- **No sound?** Ensure `pulseaudio-utils` (provides `paplay`) is installed and volume is above 0%.
+- **No desktop notifications?** Ensure `libnotify-bin` is installed.
+- **Debugging:** Run `python3 desktop_pet.py` directly in a terminal to see any warnings.
