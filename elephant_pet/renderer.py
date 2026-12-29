@@ -563,6 +563,9 @@ class ElephantRenderer:
         cr.fill()
         cr.restore()
 
+        if pet.config.show_tilakam:
+            self._draw_body_marks(cr, cx - 9.0, cy - 1.5, scale=0.95)
+
     def _draw_ears(
         self,
         cr: cairo.Context,
@@ -610,6 +613,9 @@ class ElephantRenderer:
         cr.curve_to(6, -11, 3, -14, -2, -14)
         cr.close_path()
         cr.fill()
+
+        if pet.config.show_tilakam:
+            self._draw_ear_marks(cr)
         cr.restore()
 
     def _draw_head(
@@ -845,6 +851,85 @@ class ElephantRenderer:
             cr.move_to(head_x + 6, head_y + 12)
             cr.curve_to(head_x + 8, head_y + 14.2, head_x + 10, head_y + 14.2, head_x + 12, head_y + 12)
             cr.stroke()
+        cr.restore()
+
+    def _draw_ear_marks(self, cr: cairo.Context) -> None:
+        """Delicate white-and-red temple bindu dots following the outer ear rim."""
+        cr.save()
+        for x, y, rw, rr in (
+            (-19.2, -3.5, 1.55, 0.62),
+            (-19.8, 4.5, 1.75, 0.70),
+            (-16.2, 12.2, 1.65, 0.66),
+            (-10.0, 18.2, 1.45, 0.56),
+        ):
+            cr.set_source_rgba(0.99, 0.99, 0.96, 0.90)
+            cr.new_path()
+            cr.arc(x, y, rw, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(0.84, 0.12, 0.14)
+            cr.new_path()
+            cr.arc(x, y, rr, 0, 2 * math.pi)
+            cr.fill()
+        cr.restore()
+
+    def _draw_body_marks(
+        self,
+        cr: cairo.Context,
+        cx: float,
+        cy: float,
+        scale: float = 0.95,
+    ) -> None:
+        """Subtle temple Tripundra + red bindu framed by graceful dots on the flank."""
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(scale, scale)
+
+        # Gentle scalloped white arch over the flank mark
+        cr.set_source_rgba(0.99, 0.99, 0.96, 0.80)
+        cr.set_line_width(1.1)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.new_path()
+        cr.arc(0.0, 2.0, 10.5, math.pi * 1.15, math.pi * 1.85)
+        cr.stroke()
+
+        # Tiny white/red dots framing the arch
+        for ang in (math.pi * 1.18, math.pi * 1.38, math.pi * 1.50, math.pi * 1.62, math.pi * 1.82):
+            dx = math.cos(ang) * 10.5
+            dy = 2.0 + math.sin(ang) * 10.5
+            cr.set_source_rgba(0.99, 0.99, 0.96, 0.92)
+            cr.new_path()
+            cr.arc(dx, dy, 1.35 if abs(ang - math.pi * 1.5) < 0.05 else 1.0, 0, 2 * math.pi)
+            cr.fill()
+            if abs(ang - math.pi * 1.5) < 0.05:
+                cr.set_source_rgb(0.84, 0.12, 0.14)
+                cr.new_path()
+                cr.arc(dx, dy, 0.55, 0, 2 * math.pi)
+                cr.fill()
+
+        # Three soft horizontal white vibhuti stripes
+        cr.set_source_rgba(0.99, 0.99, 0.96, 0.90)
+        cr.set_line_width(1.7)
+        for dy, half_w in ((-1.8, 6.2), (0.9, 5.9), (3.6, 5.2)):
+            cr.new_path()
+            cr.move_to(-half_w, dy)
+            cr.curve_to(-half_w * 0.35, dy - 0.6, half_w * 0.35, dy - 0.6, half_w, dy)
+            cr.stroke()
+
+        # Center red kumkum bindu
+        cr.set_source_rgb(0.84, 0.12, 0.14)
+        cr.new_path()
+        cr.arc(0.0, 0.55, 1.35, 0, 2 * math.pi)
+        cr.fill()
+
+        # Small trailing dot below
+        cr.set_source_rgba(0.99, 0.99, 0.96, 0.92)
+        cr.new_path()
+        cr.arc(0.0, 6.9, 1.45, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_source_rgb(0.84, 0.12, 0.14)
+        cr.new_path()
+        cr.arc(0.0, 6.9, 0.60, 0, 2 * math.pi)
+        cr.fill()
         cr.restore()
 
     def _draw_tapered_trunk_marks(
