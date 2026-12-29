@@ -1,10 +1,11 @@
-"""GTK3 + X11 window shell for the Desktop Baby Elephant pet."""
+"""GTK3 + X11/Wayland window shell for the Desktop Baby Elephant pet."""
 
 from __future__ import annotations
 
 import math
 import os
 import signal
+import threading
 from typing import Optional
 
 import cairo
@@ -18,15 +19,18 @@ from .audio import SoundManager
 from .config import PetConfig, load_config, save_config
 from .constants import (
     AUTO_HIDE_MS,
-    GESTURE_TICKS,
     MANUAL_HIDE_SAFETY_MS,
     TICK_MS,
 )
+from .focus import FocusTimer
 from .geometry import PetGeometry, Rect
+from .monitors import list_monitors, resolve_bounds
 from .preferences import PreferencesDialog
 from .reminders import WaterReminderController
 from .renderer import ElephantRenderer
 from .state import PetState
+from .tray import TrayIndicator
+from .wayland import configure_layer_shell
 
 try:
     from pynput import keyboard as pynput_keyboard
@@ -40,29 +44,29 @@ class DesktopPet(Gtk.Window):
     """Frameless, click-through, override-redirect desktop elephant window."""
 
     def __init__(self, config_path: Optional[str] = None) -> None:
+        self._is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+        self._using_layer_shell = False
+
         # Use POPUP (X11 override-redirect) so Mutter excludes the pet from
         # _NET_CLIENT_LIST_STACKING and focus-stealing logic.
-        super().__init__(type=Gtk.WindowType.POPUP)
+        win_type = Gtk.WindowType.TOPLEVEL if self._is_wayland else Gtk.WindowType.POPUP
+        super().__init__(type=win_type)
+
+        if self._is_wayland:
+            self._using_layer_shell = configure_layer_shell(self)
+            if not self._using_layer_shell:
+                print(
+                    "Note: Wayland session detected without gtk-layer-shell. "
+                    "For best overlay behavior, run on X11 or install gir1.2-gtklayershell-0.1."
+                )
 
         self._config_path = config_path
         self.config: PetConfig = load_config(config_path)
         self.geometry = PetGeometry(scale=self.config.draw_scale)
-        self.sound = SoundManager(
-            enabled=self.config.sounds_enabled,
-            volume=self.config.volume,
-        )
-        self.reminders = WaterReminderController(
-            self.config,
-            on_save=self._save_config,
-        )
+        self.sound = SoundManager(enabled=self.config.sounds_enabled, volume=self.config.volume)
+        self.reminders = WaterReminderController(self.config, on_save=self._save_config)
+        self.focus = FocusTimer()
         self.renderer = ElephantRenderer()
-
-        self._is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
-        if self._is_wayland:
-            print(
-                "Note: Wayland session detected. Click-through, override-redirect, "
-                "and global hotkeys work best on X11."
-            )
 
         self.set_decorated(False)
         self.set_skip_taskbar_hint(True)
@@ -82,19 +86,23 @@ class DesktopPet(Gtk.Window):
         else:
             print("Warning: no compositor detected; background may not be transparent.")
 
-        display = screen.get_display()
-        monitor = display.get_primary_monitor() or display.get_monitor(0)
-        geo = monitor.get_geometry()
-        self.screen_w = geo.width
-        self.screen_h = geo.height
+        self._display = screen.get_display()
+        bounds = resolve_bounds(self._display, self.config.monitor_mode)
+        self.screen_x = bounds.x
+        self.screen_y = bounds.y
+        self.screen_w = bounds.width
+        self.screen_h = bounds.height
 
         self.pet = PetState(
             config=self.config,
             geometry=self.geometry,
             screen_w=self.screen_w,
             screen_h=self.screen_h,
+            screen_x=self.screen_x,
+            screen_y=self.screen_y,
             sound=self.sound,
             reminders=self.reminders,
+            focus=self.focus,
         )
 
         # Pointer tracking
@@ -123,7 +131,18 @@ class DesktopPet(Gtk.Window):
             | Gdk.EventMask.LEAVE_NOTIFY_MASK
         )
 
-        self.move(int(self.pet.x), int(self.pet.y))
+        if not self._using_layer_shell:
+            self.move(int(self.pet.x), int(self.pet.y))
+
+        self.tray = TrayIndicator(
+            on_toggle_visible=self.toggle_hidden,
+            on_log_water=self._log_water_and_refresh,
+            on_toggle_focus=self._toggle_quick_focus,
+            on_toggle_mute=lambda: self._toggle_mute(None),
+            on_open_prefs=self._open_preferences,
+            on_quit=self._quit,
+        )
+
         self._build_menu()
         self._start_hotkey_listener()
         self._tick_source_id = GLib.timeout_add(TICK_MS, self.tick)
@@ -136,25 +155,46 @@ class DesktopPet(Gtk.Window):
 
     def _apply_preferences(self, updated: PetConfig) -> None:
         scale_changed = abs(updated.draw_scale - self.config.draw_scale) > 1e-4
-        self.config.draw_scale = updated.draw_scale
-        self.config.walk_speed = updated.walk_speed
-        self.config.remember_position = updated.remember_position
-        self.config.auto_hide_on_printscreen = updated.auto_hide_on_printscreen
-        self.config.sounds_enabled = updated.sounds_enabled
-        self.config.volume = updated.volume
-        self.config.reminders_enabled = updated.reminders_enabled
-        self.config.reminder_interval_min = updated.reminder_interval_min
-        self.config.reminder_snooze_min = updated.reminder_snooze_min
-        self.config.daily_water_goal = updated.daily_water_goal
+        monitor_changed = updated.monitor_mode != self.config.monitor_mode
+
+        for field_name in (
+            "theme",
+            "outfit",
+            "draw_scale",
+            "walk_speed",
+            "remember_position",
+            "auto_hide_on_printscreen",
+            "sounds_enabled",
+            "volume",
+            "monitor_mode",
+            "reminders_enabled",
+            "reminder_interval_min",
+            "reminder_snooze_min",
+            "daily_water_goal",
+            "break_reminders_enabled",
+            "break_interval_min",
+            "quiet_hours_enabled",
+            "quiet_start_hour",
+            "quiet_end_hour",
+        ):
+            setattr(self.config, field_name, getattr(updated, field_name))
         self.config.sanitize()
 
         self.sound.configure(self.config.sounds_enabled, self.config.volume)
-        if scale_changed:
+        if scale_changed or monitor_changed:
+            bounds = resolve_bounds(self._display, self.config.monitor_mode)
+            self.screen_x = bounds.x
+            self.screen_y = bounds.y
+            self.screen_w = bounds.width
+            self.screen_h = bounds.height
             self.geometry = PetGeometry(scale=self.config.draw_scale)
             self.set_size_request(self.geometry.win_w, self.geometry.win_h)
             self.resize(self.geometry.win_w, self.geometry.win_h)
-            self.pet.update_geometry(self.geometry, self.screen_w, self.screen_h)
-            self.move(int(self.pet.x), int(self.pet.y))
+            self.pet.update_geometry(
+                self.geometry, self.screen_w, self.screen_h, self.screen_x, self.screen_y
+            )
+            if not self._using_layer_shell:
+                self.move(int(self.pet.x), int(self.pet.y))
             self.update_input_shape(force=True)
 
         self._refresh_menu_labels()
@@ -166,20 +206,28 @@ class DesktopPet(Gtk.Window):
             self._prefs_dialog.present()
             return
 
-        def on_closed() -> None:
-            self._prefs_dialog = None
-
         self._prefs_dialog = PreferencesDialog(
             config=self.config,
+            monitors=list_monitors(self._display),
             on_apply=self._apply_preferences,
             on_reset_water=lambda: (self.reminders.reset_today(), self._refresh_menu_labels()),
-            on_close=on_closed,
+            on_close=lambda: setattr(self, "_prefs_dialog", None),
         )
         self._prefs_dialog.show_all()
 
     # ------------------------------------------------------------------
     # Context menu
     # ------------------------------------------------------------------
+    def _build_submenu(self, label: str, items: list[tuple[str, object]]) -> Gtk.MenuItem:
+        root = Gtk.MenuItem(label=label)
+        sub = Gtk.Menu()
+        for item_label, handler in items:
+            mi = Gtk.MenuItem(label=item_label)
+            mi.connect("activate", handler)
+            sub.append(mi)
+        root.set_submenu(sub)
+        return root
+
     def _build_menu(self) -> None:
         self.menu = Gtk.Menu()
 
@@ -197,31 +245,48 @@ class DesktopPet(Gtk.Window):
 
         self.menu.append(Gtk.SeparatorMenuItem())
 
-        for label, food in (
-            ("Feed Apple", "apple"),
-            ("Feed Banana", "banana"),
-            ("Feed Carrot", "carrot"),
-        ):
-            item = Gtk.MenuItem(label=label)
-            item.connect("activate", lambda _w, f=food: self.pet.start_feeding(f))
-            self.menu.append(item)
-
-        self.menu.append(Gtk.SeparatorMenuItem())
-
-        for label, gesture in (
-            ("Wave Trunk", "wave"),
-            ("Flap Ears", "flap"),
-            ("Spray Water", "spray"),
-            ("Trumpet!", "trumpet"),
-        ):
-            item = Gtk.MenuItem(label=label)
-            item.connect("activate", lambda _w, g=gesture: self.pet.trigger_action(g, GESTURE_TICKS))
-            self.menu.append(item)
+        self.menu.append(
+            self._build_submenu(
+                "Feed",
+                [
+                    ("Apple", lambda _w: self.pet.start_feeding("apple")),
+                    ("Banana", lambda _w: self.pet.start_feeding("banana")),
+                    ("Carrot", lambda _w: self.pet.start_feeding("carrot")),
+                ],
+            )
+        )
+        self.menu.append(
+            self._build_submenu(
+                "Play & Gestures",
+                [
+                    ("Wave Trunk", lambda _w: self.pet.trigger_action("wave")),
+                    ("Flap Ears", lambda _w: self.pet.trigger_action("flap")),
+                    ("Spray Water", lambda _w: self.pet.trigger_action("spray")),
+                    ("Trumpet!", lambda _w: self.pet.trigger_action("trumpet")),
+                    ("Dance!", lambda _w: self.pet.trigger_action("dance")),
+                    ("Yawn & Stretch", lambda _w: self.pet.trigger_action("yawn")),
+                    ("Blow Bubbles", lambda _w: self.pet.trigger_action("bubbles")),
+                    ("Toss Ball", lambda _w: self.pet.toss_toy("ball")),
+                    ("Toss Peanut", lambda _w: self.pet.toss_toy("peanut")),
+                ],
+            )
+        )
+        self.menu.append(
+            self._build_submenu(
+                "Focus Timer",
+                [
+                    ("Focus 25 min", lambda _w: self.pet.start_focus(25, FocusTimer.MODE_FOCUS)),
+                    ("Focus 50 min", lambda _w: self.pet.start_focus(50, FocusTimer.MODE_FOCUS)),
+                    ("Short Break (5 min)", lambda _w: self.pet.start_focus(5, FocusTimer.MODE_BREAK)),
+                    ("Stop Timer", lambda _w: self.pet.stop_focus()),
+                ],
+            )
+        )
 
         self.menu.append(Gtk.SeparatorMenuItem())
 
         self._water_status_item = Gtk.MenuItem(label="")
-        self._water_status_item.connect("activate", lambda _w: self.pet.confirm_drank_water())
+        self._water_status_item.connect("activate", lambda _w: self._log_water_and_refresh())
         self.menu.append(self._water_status_item)
 
         remind_item = Gtk.MenuItem(label="Remind me now")
@@ -256,15 +321,32 @@ class DesktopPet(Gtk.Window):
         self.menu.show_all()
 
     def _refresh_menu_labels(self) -> None:
-        self._water_status_item.set_label(
-            f"\U0001F4A7 Log Cup ({self.reminders.progress_label()})"
-        )
+        water_lbl = self.reminders.progress_label()
+        self._water_status_item.set_label(f"Log Water Cup ({water_lbl})")
         self._pause_reminders_item.set_label(
             "Resume Reminders" if self.reminders.paused else "Pause Reminders"
         )
         self._mute_item.set_label(
             "Unmute Sounds" if not self.config.sounds_enabled else "Mute Sounds"
         )
+        self.tray.update(
+            visible=self.get_visible(),
+            water_label=water_lbl,
+            muted=not self.config.sounds_enabled,
+            focusing=self.focus.is_focusing,
+            focus_label=self.focus.formatted_remaining(),
+        )
+
+    def _log_water_and_refresh(self) -> None:
+        self.pet.confirm_drank_water()
+        self._refresh_menu_labels()
+
+    def _toggle_quick_focus(self) -> None:
+        if self.focus.active:
+            self.pet.stop_focus()
+        else:
+            self.pet.start_focus(25, FocusTimer.MODE_FOCUS)
+        self._refresh_menu_labels()
 
     def _go_home_and_save(self) -> None:
         self.pet.go_home()
@@ -272,13 +354,13 @@ class DesktopPet(Gtk.Window):
         self.config.last_y = int(self.pet.home[1])
         self._save_config()
 
-    def _toggle_pause_reminders(self, _w: Gtk.MenuItem) -> None:
+    def _toggle_pause_reminders(self, _w: Optional[Gtk.MenuItem]) -> None:
         self.reminders.paused = not self.reminders.paused
         if self.reminders.paused:
             self.reminders.dismiss()
         self._refresh_menu_labels()
 
-    def _toggle_mute(self, _w: Gtk.MenuItem) -> None:
+    def _toggle_mute(self, _w: Optional[Gtk.MenuItem]) -> None:
         self.config.sounds_enabled = not self.config.sounds_enabled
         self.sound.configure(self.config.sounds_enabled, self.config.volume)
         self._refresh_menu_labels()
@@ -291,6 +373,7 @@ class DesktopPet(Gtk.Window):
         if not self.get_visible():
             return
         self.hide()
+        self._refresh_menu_labels()
         GLib.timeout_add(safety_ms, self._reveal)
 
     def toggle_hidden(self) -> bool:
@@ -298,6 +381,7 @@ class DesktopPet(Gtk.Window):
             self.hide()
         else:
             self.show_all()
+        self._refresh_menu_labels()
         return False
 
     def _auto_hide_for_screenshot(self) -> bool:
@@ -310,6 +394,7 @@ class DesktopPet(Gtk.Window):
     def _reveal(self) -> bool:
         if not self.get_visible():
             self.show_all()
+            self._refresh_menu_labels()
         return False
 
     def _start_hotkey_listener(self) -> None:
@@ -347,7 +432,7 @@ class DesktopPet(Gtk.Window):
             print("Could not start keyboard listener:", exc)
 
     # ------------------------------------------------------------------
-    # Click-through mask (single source of truth from geometry + bubble)
+    # Click-through mask
     # ------------------------------------------------------------------
     def on_map(self, _widget: Gtk.Widget, _event: Gdk.Event) -> bool:
         self.update_input_shape(force=True)
@@ -387,12 +472,11 @@ class DesktopPet(Gtk.Window):
     # Mouse input
     # ------------------------------------------------------------------
     def on_button_press(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
-        # Check inline water reminder bubble buttons first
         if event.button == 1 and self.reminders.prompt_active:
             layout = self.renderer.last_reminder_layout
             if layout is not None:
                 if layout.yes_rect.contains(event.x, event.y):
-                    self.pet.confirm_drank_water()
+                    self.pet.confirm_reminder()
                     self._refresh_menu_labels()
                     self.update_input_shape(force=True)
                     return True
@@ -437,7 +521,8 @@ class DesktopPet(Gtk.Window):
 
         if was_dragging:
             self.pet.end_drag()
-            self.move(int(self.pet.x), int(self.pet.y))
+            if not self._using_layer_shell:
+                self.move(int(self.pet.x), int(self.pet.y))
             if self.config.remember_position:
                 self.config.last_x = int(self.pet.x)
                 self.config.last_y = int(self.pet.y)
@@ -452,12 +537,11 @@ class DesktopPet(Gtk.Window):
         return True
 
     def on_motion(self, _widget: Gtk.Widget, event: Gdk.EventMotion) -> bool:
-        # Subtle eye gaze tracking on gentle hover inside the pet
         lx, ly = self.geometry.window_to_local(event.x, event.y, self.pet.direction)
         self.pet.hover_x = max(-1.0, min(1.0, (lx - 20.0) / 30.0))
         self.pet.hover_y = max(-1.0, min(1.0, (ly + 10.0) / 28.0))
 
-        if not self._mouse_pressed:
+        if not self._mouse_pressed or self._using_layer_shell:
             return True
 
         if not self.pet.dragging:
@@ -465,12 +549,15 @@ class DesktopPet(Gtk.Window):
                 return True
             self.pet.begin_drag()
 
-        ptr = self.get_display().get_default_seat().get_pointer()
+        ptr = self._display.get_default_seat().get_pointer()
         _, px, py = ptr.get_position()
-        nx = px - self._drag_offset[0]
-        ny = py - self._drag_offset[1]
         self.pet.x, self.pet.y = self.geometry.clamp_to_screen(
-            nx, ny, self.screen_w, self.screen_h
+            px - self._drag_offset[0],
+            py - self._drag_offset[1],
+            self.screen_w,
+            self.screen_h,
+            self.screen_x,
+            self.screen_y,
         )
         self.move(int(self.pet.x), int(self.pet.y))
         return True
@@ -485,21 +572,23 @@ class DesktopPet(Gtk.Window):
     # ------------------------------------------------------------------
     def tick(self) -> bool:
         moved = self.pet.tick()
-        if moved:
+        if moved and not self._using_layer_shell:
             self.move(int(self.pet.x), int(self.pet.y))
 
         self.update_input_shape()
 
-        # Keep override-redirect window visually on top without touching WM focus
-        if (
-            self.pet.frame % 25 == 0
-            and self.get_visible()
-            and not self.menu.get_visible()
-            and self._prefs_dialog is None
-        ):
-            win = self.get_window()
-            if win is not None:
-                win.raise_()
+        if self.pet.frame % 25 == 0:
+            if self.focus.active or self.tray.available:
+                self._refresh_menu_labels()
+            if (
+                not self._using_layer_shell
+                and self.get_visible()
+                and not self.menu.get_visible()
+                and self._prefs_dialog is None
+            ):
+                win = self.get_window()
+                if win is not None:
+                    win.raise_()
 
         self.queue_draw()
         return True
@@ -528,12 +617,16 @@ class DesktopPet(Gtk.Window):
             Gtk.main_quit()
 
     def _stop_listener(self) -> None:
-        if self._kb_listener is not None:
-            try:
-                self._kb_listener.stop()
-            except Exception:
-                pass
-            self._kb_listener = None
+        listener = self._kb_listener
+        self._kb_listener = None
+        if listener is not None:
+            def _stop() -> None:
+                try:
+                    listener.stop()
+                except Exception:
+                    pass
+
+            threading.Thread(target=_stop, daemon=True).start()
 
 
 def main() -> None:

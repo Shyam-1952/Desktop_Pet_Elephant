@@ -16,13 +16,11 @@ from .constants import (
 )
 
 # All local coordinates are defined for an unscaled elephant facing RIGHT (direction >= 0).
-# Origin (0, 0) is near the center-top of the torso.
 BASE_WIN_W = 140.0
 BASE_WIN_H = 128.0
 BASE_ORIGIN_X = 70.0
-BASE_ORIGIN_Y = 70.0  # Leaves generous headroom for speech / inline reminder bubbles
+BASE_ORIGIN_Y = 70.0
 
-# Visible elephant bounds in local coordinates (used for edge patrol waypoints)
 LOCAL_LEFT = -44.0
 LOCAL_RIGHT = 46.0
 LOCAL_TOP = -34.0
@@ -63,8 +61,7 @@ LOCAL_INPUT_PARTS: tuple[Rect, ...] = (
     Rect(-47.0, 8.0, 22.0, 36.0),    # Tail
 )
 
-# Action-bubble clearance rectangle (covers raised trunk / bubbles when active)
-LOCAL_BUBBLE_ZONE = Rect(-64.0, -68.0, 128.0, 40.0)
+LOCAL_BUBBLE_ZONE = Rect(-66.0, -68.0, 132.0, 42.0)
 
 
 @dataclass(frozen=True)
@@ -105,7 +102,6 @@ class PetGeometry:
         return Rect(min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
 
     def hit_test_part(self, wx: float, wy: float, direction: int) -> Optional[str]:
-        """Return the clicked body-part interaction name, or None if outside."""
         lx, ly = self.window_to_local(wx, wy, direction)
         for part, rect in LOCAL_HITBOXES:
             if rect.contains(lx, ly):
@@ -118,7 +114,6 @@ class PetGeometry:
         include_bubble_zone: bool = False,
         extra_rects: tuple[Rect, ...] = (),
     ) -> list[tuple[int, int, int, int]]:
-        """Return window-space integer rectangles for X11 input_shape_combine_region."""
         rects = [
             self.local_rect_to_window(r, direction).to_int_tuple()
             for r in LOCAL_INPUT_PARTS
@@ -134,12 +129,14 @@ class PetGeometry:
         screen_w: int,
         screen_h: int,
         margin: int = EDGE_MARGIN,
+        screen_x: int = 0,
+        screen_y: int = 0,
     ) -> list[tuple[float, float]]:
         """Return screen-edge patrol corners starting at bottom-right (Home)."""
-        left_x = margin - (self.origin_x + LOCAL_LEFT * self.scale)
-        right_x = screen_w - (self.origin_x + LOCAL_RIGHT * self.scale) - margin
-        top_y = margin - (self.origin_y + LOCAL_TOP * self.scale)
-        bottom_y = screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale) - margin
+        left_x = screen_x + margin - (self.origin_x + LOCAL_LEFT * self.scale)
+        right_x = screen_x + screen_w - (self.origin_x + LOCAL_RIGHT * self.scale) - margin
+        top_y = screen_y + margin - (self.origin_y + LOCAL_TOP * self.scale)
+        bottom_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale) - margin
 
         return [
             (right_x, bottom_y),  # 0: Home (bottom-right)
@@ -154,10 +151,11 @@ class PetGeometry:
         y: float,
         screen_w: int,
         screen_h: int,
+        screen_x: int = 0,
+        screen_y: int = 0,
     ) -> tuple[float, float]:
-        """Keep the visible elephant inside the monitor bounds."""
-        min_x = -(self.origin_x + LOCAL_LEFT * self.scale)
-        max_x = screen_w - (self.origin_x + LOCAL_RIGHT * self.scale)
-        min_y = -(self.origin_y + LOCAL_TOP * self.scale)
-        max_y = screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale)
+        min_x = screen_x - (self.origin_x + LOCAL_LEFT * self.scale)
+        max_x = screen_x + screen_w - (self.origin_x + LOCAL_RIGHT * self.scale)
+        min_y = screen_y - (self.origin_y + LOCAL_TOP * self.scale)
+        max_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale)
         return (max(min_x, min(max_x, x)), max(min_y, min(max_y, y)))

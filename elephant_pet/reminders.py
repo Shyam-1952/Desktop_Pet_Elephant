@@ -1,4 +1,4 @@
-"""Non-intrusive water reminder scheduler and daily hydration tracker."""
+"""Non-intrusive water & break reminder scheduler with quiet hours and history."""
 
 from __future__ import annotations
 
@@ -8,12 +8,15 @@ import subprocess
 import time
 from typing import Callable, Optional
 
-from .config import PetConfig
-from .constants import REMINDER_DEFAULT_TEXT, REMINDER_DISPLAY_TICKS
+from .config import PetConfig, is_in_quiet_hours
+from .constants import BREAK_MESSAGES, REMINDER_DEFAULT_TEXT, REMINDER_DISPLAY_TICKS
 
 
 class WaterReminderController:
-    """Tracks scheduled water reminders, snoozes, and daily hydration progress."""
+    """Tracks scheduled water/break reminders, quiet hours, snoozes, and daily progress."""
+
+    KIND_WATER = "water"
+    KIND_BREAK = "break"
 
     def __init__(
         self,
@@ -32,9 +35,12 @@ class WaterReminderController:
         self._notifier = notifier
         self._notify_send = shutil.which("notify-send")
 
-        self.last_slot: Optional[tuple[int, int]] = None
+        self.last_water_slot: Optional[tuple[int, int]] = None
+        self.last_break_slot: Optional[tuple[int, int]] = None
+        self._break_msg_idx: int = 0
         self.snooze_until: float = 0.0
         self.prompt_active: bool = False
+        self.prompt_kind: str = self.KIND_WATER
         self.prompt_ticks_left: int = 0
         self.text: str = REMINDER_DEFAULT_TEXT
         self.paused: bool = False
@@ -65,42 +71,76 @@ class WaterReminderController:
             self._save()
         return rolled
 
-    def should_trigger(self, busy: bool, sleeping: bool) -> bool:
-        """Return True if a scheduled or snoozed reminder should fire right now."""
+    def in_quiet_hours(self) -> bool:
+        if not self.config.quiet_hours_enabled:
+            return False
+        now = self._localtime_fn()
+        return is_in_quiet_hours(
+            now.tm_hour, self.config.quiet_start_hour, self.config.quiet_end_hour
+        )
+
+    def poll_due_kind(self, busy: bool, sleeping: bool, focusing: bool = False) -> Optional[str]:
+        """Return 'water' or 'break' if a reminder is due right now, else None."""
         self.check_date_rollover()
-        if not self.config.reminders_enabled or self.paused:
-            return False
-        if busy or sleeping or self.prompt_active:
-            return False
+        if self.paused or busy or sleeping or focusing or self.prompt_active:
+            return None
+        if self.in_quiet_hours():
+            return None
 
         now_ts = self._clock()
         if self.snooze_until > 0.0:
             if now_ts >= self.snooze_until:
                 self.snooze_until = 0.0
-                return True
-            return False
+                return self.KIND_WATER
+            return None
 
         now = self._localtime_fn()
         slot = (now.tm_hour, now.tm_min)
-        interval = max(1, int(self.config.reminder_interval_min))
-        if now.tm_min % interval == 0 and slot != self.last_slot:
-            self.last_slot = slot
-            return True
-        return False
 
-    def trigger(self, notify: bool = True, duration_ticks: int = REMINDER_DISPLAY_TICKS) -> None:
-        """Activate the inline water reminder bubble and optional notification."""
+        if self.config.reminders_enabled:
+            interval = max(1, int(self.config.reminder_interval_min))
+            if now.tm_min % interval == 0 and slot != self.last_water_slot:
+                self.last_water_slot = slot
+                return self.KIND_WATER
+
+        if self.config.break_reminders_enabled:
+            b_interval = max(1, int(self.config.break_interval_min))
+            if now.tm_min % b_interval == 0 and slot != self.last_break_slot:
+                self.last_break_slot = slot
+                return self.KIND_BREAK
+
+        return None
+
+    def should_trigger(self, busy: bool, sleeping: bool, focusing: bool = False) -> bool:
+        """Backward-compatible helper returning True when a water reminder is due."""
+        return self.poll_due_kind(busy=busy, sleeping=sleeping, focusing=focusing) == self.KIND_WATER
+
+    def trigger(
+        self,
+        notify: bool = True,
+        duration_ticks: int = REMINDER_DISPLAY_TICKS,
+        kind: str = KIND_WATER,
+    ) -> None:
         self.check_date_rollover()
         self.snooze_until = 0.0
         self.prompt_active = True
+        self.prompt_kind = kind
         self.prompt_ticks_left = max(1, int(duration_ticks))
+
+        if kind == self.KIND_BREAK:
+            msg = BREAK_MESSAGES[self._break_msg_idx % len(BREAK_MESSAGES)]
+            self._break_msg_idx += 1
+            self.text = msg
+            if notify:
+                self.send_notification("Quick break!", msg)
+            return
 
         count = self.config.water_count_today
         goal = self.config.daily_water_goal
         if count >= goal:
-            self.text = f"Water break! ({count}/{goal} today)"
+            self.text = f"Water break! ({count}/{goal})"
         else:
-            self.text = "Time for water!"
+            self.text = REMINDER_DEFAULT_TEXT
 
         if notify:
             self.send_notification(
@@ -109,36 +149,39 @@ class WaterReminderController:
             )
 
     def tick_prompt(self, sleeping: bool) -> bool:
-        """Advance inline prompt timer. Returns True if it auto-dismissed."""
         if not self.prompt_active or sleeping:
             return False
         self.prompt_ticks_left -= 1
         if self.prompt_ticks_left <= 0:
-            # Gentle auto-snooze if ignored (doesn't nag immediately)
             self.prompt_active = False
             self.prompt_ticks_left = 0
             return True
         return False
 
     def confirm_drank(self) -> tuple[int, int, bool]:
-        """Record a cup of water drunk today. Returns (count, goal, hit_goal)."""
         self.check_date_rollover()
         self.prompt_active = False
         self.prompt_ticks_left = 0
         self.snooze_until = 0.0
 
         self.config.water_count_today += 1
+        self.config.sync_today_history()
         self._save()
         count = self.config.water_count_today
         goal = self.config.daily_water_goal
         return (count, goal, count == goal)
 
+    def confirm_break_done(self) -> None:
+        self.prompt_active = False
+        self.prompt_ticks_left = 0
+        self.snooze_until = 0.0
+
     def snooze(self) -> int:
-        """Dismiss prompt and snooze for configured minutes."""
         self.prompt_active = False
         self.prompt_ticks_left = 0
         minutes = max(1, int(self.config.reminder_snooze_min))
-        self.snooze_until = self._clock() + (minutes * 60)
+        if self.prompt_kind == self.KIND_WATER:
+            self.snooze_until = self._clock() + (minutes * 60)
         return minutes
 
     def dismiss(self) -> None:
@@ -148,8 +191,11 @@ class WaterReminderController:
     def reset_today(self) -> None:
         self.config.water_date = self._today_fn()
         self.config.water_count_today = 0
+        self.config.sync_today_history()
         self._save()
 
     def progress_label(self) -> str:
         self.check_date_rollover()
-        return f"{self.config.water_count_today} / {self.config.daily_water_goal} cups today"
+        streak = self.config.current_streak(self._today_fn())
+        base = f"{self.config.water_count_today} / {self.config.daily_water_goal} cups"
+        return f"{base} · {streak}d streak" if streak >= 2 else base

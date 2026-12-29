@@ -1,8 +1,9 @@
-"""Constants, color palettes, states, moods, and animation tuning."""
+"""Constants, themes, outfits, states, moods, and animation tuning."""
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(PACKAGE_DIR)
@@ -16,11 +17,16 @@ EDGE_MARGIN = 0
 
 # Action / reaction durations (in ticks at 25 FPS)
 GESTURE_TICKS = 90
-FEED_TICKS = 120
-FOOD_VISIBLE_TICKS = 85
+DANCE_TICKS = 140
+YAWN_TICKS = 95
+BUBBLES_TICKS = 120
+FEED_TICKS = 130
+FOOD_VISIBLE_TICKS = 95
+TOY_TICKS = 145
 REACTION_TICKS = 45
 HEART_TICKS = 50
 SPARKLE_TICKS = 45
+CONFETTI_TICKS = 75
 SURPRISE_TICKS = 32
 TRUNK_REACTION_TICKS = 34
 EAR_REACTION_TICKS = 34
@@ -44,9 +50,15 @@ INTERACTION_MEMORY_TICKS = 300
 INTERACTION_COOLDOWN_TICKS = 160
 TIME_CHECK_INTERVAL_TICKS = 600
 
-# Water reminder defaults & timing
+# Reminder timing & messages
 REMINDER_DISPLAY_TICKS = 450  # 18 s inline bubble before gentle auto-dismiss
 REMINDER_DEFAULT_TEXT = "Time for water!"
+BREAK_MESSAGES = (
+    "Blink & relax eyes!",
+    "Stretch your shoulders!",
+    "Look 20ft away (20s)!",
+    "Check your posture!",
+)
 
 # Animation tuning
 WALK_LEG_SWING = 0.14
@@ -98,9 +110,27 @@ INTERACTION_BODY = "body"
 INTERACTION_FOOT = "foot"
 INTERACTION_TAIL = "tail"
 
-# Foods & gestures
+# Foods, gestures & toys
 FOOD_TYPES = ("apple", "banana", "carrot")
-GESTURE_TYPES = ("wave", "flap", "spray", "trumpet")
+GESTURE_TYPES = ("wave", "flap", "spray", "trumpet", "dance", "yawn", "bubbles")
+TOY_TYPES = ("ball", "peanut")
+
+# Outfits
+OUTFIT_AUTO = "auto"
+OUTFIT_NONE = "none"
+OUTFIT_FLOWER = "flower"
+OUTFIT_SUNGLASSES = "sunglasses"
+OUTFIT_PARTY = "party"
+OUTFIT_BOW = "bow"
+OUTFIT_LABELS = {
+    OUTFIT_AUTO: "Auto (mood & time)",
+    OUTFIT_NONE: "None",
+    OUTFIT_FLOWER: "Flower Crown",
+    OUTFIT_SUNGLASSES: "Sunglasses",
+    OUTFIT_PARTY: "Party Hat",
+    OUTFIT_BOW: "Ribbon Bow",
+}
+VALID_OUTFITS = tuple(OUTFIT_LABELS.keys())
 
 # Sound map
 SOUND_FILES = {
@@ -116,9 +146,12 @@ SOUND_FILES = {
     "home": "home.wav",
     "start": "start.wav",
     "stop": "stop.wav",
+    "dance": "wave.wav",
+    "yawn": "sleep.wav",
+    "bubbles": "spray.wav",
+    "toy": "click.wav",
 }
 
-# Per-sound minimum gap in seconds so repeated clicks/steps stay clean
 SOUND_COOLDOWNS = {
     "walk": 0.45,
     "click": 0.08,
@@ -127,24 +160,136 @@ SOUND_COOLDOWNS = {
     "wave": 0.5,
     "flap": 0.5,
     "reminder": 2.0,
+    "dance": 0.8,
+    "yawn": 1.0,
+    "bubbles": 0.8,
+    "toy": 0.2,
 }
 
-# Sculpted baby-elephant palette (RGB floats 0..1)
-SKIN = (0.59, 0.61, 0.65)
-SKIN_LIGHT = (0.86, 0.88, 0.91)
-SKIN_DARK = (0.33, 0.36, 0.40)
-SKIN_DEEP = (0.21, 0.23, 0.26)
-EAR_LIGHT = (0.68, 0.70, 0.74)
-EAR_DARK = (0.39, 0.41, 0.46)
-INNER_EAR_LIGHT = (0.91, 0.76, 0.78)
-INNER_EAR_BASE = (0.82, 0.64, 0.67)
-INNER_EAR_DARK = (0.66, 0.50, 0.53)
-BLUSH = (0.94, 0.54, 0.56)
-TOENAIL = (0.92, 0.91, 0.88)
+
+@dataclass(frozen=True)
+class ThemePalette:
+    """Full sculpted shading palette for one elephant skin theme."""
+
+    label: str
+    skin: tuple[float, float, float]
+    skin_light: tuple[float, float, float]
+    skin_dark: tuple[float, float, float]
+    skin_deep: tuple[float, float, float]
+    ear_light: tuple[float, float, float]
+    ear_dark: tuple[float, float, float]
+    inner_ear_light: tuple[float, float, float]
+    inner_ear_base: tuple[float, float, float]
+    inner_ear_dark: tuple[float, float, float]
+    blush: tuple[float, float, float]
+    foot_light: tuple[float, float, float]
+
+
+THEMES: dict[str, ThemePalette] = {
+    "classic": ThemePalette(
+        label="Classic Gray",
+        skin=(0.59, 0.61, 0.65),
+        skin_light=(0.86, 0.88, 0.91),
+        skin_dark=(0.33, 0.36, 0.40),
+        skin_deep=(0.21, 0.23, 0.26),
+        ear_light=(0.68, 0.70, 0.74),
+        ear_dark=(0.39, 0.41, 0.46),
+        inner_ear_light=(0.91, 0.76, 0.78),
+        inner_ear_base=(0.82, 0.64, 0.67),
+        inner_ear_dark=(0.66, 0.50, 0.53),
+        blush=(0.94, 0.54, 0.56),
+        foot_light=(0.69, 0.71, 0.75),
+    ),
+    "pink": ThemePalette(
+        label="Pastel Pink",
+        skin=(0.86, 0.67, 0.74),
+        skin_light=(0.98, 0.89, 0.92),
+        skin_dark=(0.64, 0.43, 0.52),
+        skin_deep=(0.45, 0.28, 0.36),
+        ear_light=(0.92, 0.75, 0.82),
+        ear_dark=(0.71, 0.49, 0.58),
+        inner_ear_light=(0.99, 0.88, 0.89),
+        inner_ear_base=(0.95, 0.73, 0.77),
+        inner_ear_dark=(0.82, 0.58, 0.63),
+        blush=(0.96, 0.44, 0.54),
+        foot_light=(0.90, 0.74, 0.80),
+    ),
+    "blue": ThemePalette(
+        label="Sky Blue",
+        skin=(0.56, 0.73, 0.88),
+        skin_light=(0.85, 0.93, 0.99),
+        skin_dark=(0.32, 0.49, 0.66),
+        skin_deep=(0.20, 0.33, 0.47),
+        ear_light=(0.67, 0.81, 0.93),
+        ear_dark=(0.38, 0.56, 0.74),
+        inner_ear_light=(0.93, 0.80, 0.85),
+        inner_ear_base=(0.84, 0.68, 0.76),
+        inner_ear_dark=(0.66, 0.52, 0.61),
+        blush=(0.95, 0.56, 0.60),
+        foot_light=(0.66, 0.80, 0.92),
+    ),
+    "mint": ThemePalette(
+        label="Mint Fresh",
+        skin=(0.54, 0.78, 0.70),
+        skin_light=(0.83, 0.95, 0.90),
+        skin_dark=(0.31, 0.54, 0.47),
+        skin_deep=(0.19, 0.36, 0.31),
+        ear_light=(0.66, 0.86, 0.78),
+        ear_dark=(0.37, 0.61, 0.53),
+        inner_ear_light=(0.95, 0.84, 0.80),
+        inner_ear_base=(0.88, 0.72, 0.68),
+        inner_ear_dark=(0.72, 0.56, 0.53),
+        blush=(0.96, 0.58, 0.56),
+        foot_light=(0.65, 0.85, 0.78),
+    ),
+    "golden": ThemePalette(
+        label="Honey Gold",
+        skin=(0.88, 0.75, 0.49),
+        skin_light=(0.99, 0.93, 0.79),
+        skin_dark=(0.65, 0.50, 0.27),
+        skin_deep=(0.45, 0.33, 0.16),
+        ear_light=(0.94, 0.83, 0.58),
+        ear_dark=(0.72, 0.57, 0.32),
+        inner_ear_light=(0.98, 0.84, 0.75),
+        inner_ear_base=(0.93, 0.72, 0.60),
+        inner_ear_dark=(0.78, 0.56, 0.46),
+        blush=(0.94, 0.50, 0.46),
+        foot_light=(0.92, 0.81, 0.57),
+    ),
+}
+VALID_THEMES = tuple(THEMES.keys())
+
+
+def get_theme(name: str) -> ThemePalette:
+    return THEMES.get(name, THEMES["classic"])
+
+
+# Default neutral colors (shared across themes)
+TOENAIL = (0.94, 0.93, 0.89)
 TUSK = (0.97, 0.96, 0.91)
 EYE_DARK = (0.08, 0.09, 0.11)
 MOUTH_COLOR = (0.35, 0.21, 0.24)
-RIM_LIGHT = (0.95, 0.97, 1.0)
+
+# Backward-compatible classic palette aliases
+_CLASSIC = THEMES["classic"]
+SKIN = _CLASSIC.skin
+SKIN_LIGHT = _CLASSIC.skin_light
+SKIN_DARK = _CLASSIC.skin_dark
+SKIN_DEEP = _CLASSIC.skin_deep
+EAR_LIGHT = _CLASSIC.ear_light
+EAR_DARK = _CLASSIC.ear_dark
+INNER_EAR_LIGHT = _CLASSIC.inner_ear_light
+INNER_EAR_BASE = _CLASSIC.inner_ear_base
+INNER_EAR_DARK = _CLASSIC.inner_ear_dark
+BLUSH = _CLASSIC.blush
+
+CONFETTI_COLORS = (
+    (0.98, 0.34, 0.42),
+    (0.99, 0.78, 0.22),
+    (0.28, 0.80, 0.55),
+    (0.30, 0.66, 0.98),
+    (0.76, 0.46, 0.96),
+)
 
 GESTURE_ICONS = {
     "wave": "\U0001F44B",
@@ -152,4 +297,7 @@ GESTURE_ICONS = {
     "spray": "\U0001F4A6",
     "trumpet": "\U0001F4E3",
     "eat": "\U0001F34E",
+    "dance": "\U0001F3B6",
+    "yawn": "\U0001F4A4",
+    "bubbles": "\U0001FAE7",
 }
