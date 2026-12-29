@@ -129,34 +129,22 @@ OUTFIT_AUTO = "auto"
 OUTFIT_NONE = "none"
 OUTFIT_FLOWER = "flower"
 OUTFIT_SUNGLASSES = "sunglasses"
-OUTFIT_PARTY = "party"
 OUTFIT_BOW = "bow"
 OUTFIT_SCARF = "scarf"
 OUTFIT_LEAF = "leaf"
-OUTFIT_CROWN = "crown"
-OUTFIT_WIZARD = "wizard"
-OUTFIT_SANTA = "santa"
-OUTFIT_WITCH = "witch"
 
 OUTFIT_LABELS = {
-    OUTFIT_AUTO: "Auto (mood, season & time)",
+    OUTFIT_AUTO: "Auto (mood & time)",
     OUTFIT_NONE: "None",
     OUTFIT_FLOWER: "Flower Crown",
     OUTFIT_SUNGLASSES: "Sunglasses",
-    OUTFIT_PARTY: "Party Hat",
     OUTFIT_BOW: "Ribbon Bow",
     OUTFIT_SCARF: "Cozy Scarf",
     OUTFIT_LEAF: "Sprout Leaf",
-    OUTFIT_CROWN: "Royal Crown",
-    OUTFIT_WIZARD: "Wizard Hat",
-    OUTFIT_SANTA: "Santa Hat",
-    OUTFIT_WITCH: "Witch Hat",
 }
 OUTFIT_UNLOCK_LEVEL = {
     OUTFIT_SCARF: 2,
     OUTFIT_LEAF: 3,
-    OUTFIT_CROWN: 4,
-    OUTFIT_WIZARD: 5,
 }
 VALID_OUTFITS = tuple(OUTFIT_LABELS.keys())
 

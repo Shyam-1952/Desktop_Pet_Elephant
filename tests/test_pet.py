@@ -287,13 +287,13 @@ class ReminderFocusAndStateTests(unittest.TestCase):
 
     def test_seasonal_outfits_and_unlock_gating(self) -> None:
         dec = self._make_pet(day=datetime.date(2026, 12, 25))
-        self.assertEqual(dec.active_outfit(), "santa")
+        self.assertEqual(dec.active_outfit(), "none")
         octo = self._make_pet(day=datetime.date(2026, 10, 31))
-        self.assertEqual(octo.active_outfit(), "witch")
-        locked = self._make_pet(outfit="wizard")
+        self.assertEqual(octo.active_outfit(), "none")
+        locked = self._make_pet(outfit="leaf")
         self.assertEqual(locked.active_outfit(), "none")
         locked.config.add_xp(500)
-        self.assertEqual(locked.active_outfit(), "wizard")
+        self.assertEqual(locked.active_outfit(), "leaf")
 
     def test_renderer_all_outfits_themes_and_night_moon(self) -> None:
         renderer = ElephantRenderer()

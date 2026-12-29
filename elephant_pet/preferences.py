@@ -337,7 +337,7 @@ class PreferencesDialog(Gtk.Dialog):
         self.outfit_combo.connect("changed", self._sync_live_preview)
         row = self._add_row(grid, row, "Outfit / accessory", self.outfit_combo)
 
-        self.seasonal_chk = Gtk.CheckButton(label="Seasonal outfits in Auto mode (Dec Santa, Oct Witch)")
+        self.seasonal_chk = Gtk.CheckButton(label="Seasonal effects in Auto mode")
         self.seasonal_chk.set_active(config.seasonal_outfits)
         self.seasonal_chk.connect("toggled", self._sync_live_preview)
         grid.attach(self.seasonal_chk, 0, row, 2, 1)

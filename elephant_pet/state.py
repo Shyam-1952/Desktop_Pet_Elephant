@@ -233,23 +233,13 @@ class PetState:
         self.confetti: list[dict[str, float | tuple[float, float, float]]] = []
 
     def active_outfit(self) -> str:
-        """Resolve which cosmetic accessory to draw (supports 'auto' & seasonal modes)."""
+        """Resolve which cosmetic accessory to draw (hats removed)."""
         if self.config.outfit != OUTFIT_AUTO:
             if not self.config.is_outfit_unlocked(self.config.outfit):
                 return "none"
             return self.config.outfit
-        if self.state == STATE_SLEEP:
-            return "nightcap"
         if self.focus.is_focusing:
             return "glasses"
-        if self.config.water_count_today >= self.config.daily_water_goal:
-            return "party"
-        if self.config.seasonal_outfits:
-            today = self._date_fn()
-            if today.month == 12:
-                return "santa"
-            if today.month == 10:
-                return "witch"
         if self.time_period == TIME_MORNING:
             return "flower"
         return "none"
