@@ -27,6 +27,7 @@ from elephant_pet.constants import (
     MOOD_SLEEPY,
     SOUND_DIR,
     SOUND_FILES,
+    STATE_SIT,
     STATE_SLEEP,
     STATE_STAND,
     STATE_WALK,
@@ -461,6 +462,34 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         for _ in range(15):
             pet.tick()
         self.assertGreater(pet.eyelid_close, 0.9)
+
+    def test_photo_style_renders_all_states_and_sanitizes(self) -> None:
+        cfg = PetConfig(pet_style="invalid")
+        self.assertEqual(cfg.pet_style, "photo")
+        pet = self._make_pet()
+        pet.config.pet_style = "photo"
+        pet.config.onboarding_done = True
+        pet.onboarding_step = None
+        renderer = ElephantRenderer()
+        geo = pet.geometry
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, geo.win_w, geo.win_h)
+        cr = cairo.Context(surf)
+        self.assertIsNotNone(renderer._get_photo_sprite("stand"))
+
+        for state_name in (STATE_STAND, STATE_WALK, STATE_SIT, STATE_SLEEP):
+            pet.state = state_name
+            for direction in (-1, 1):
+                pet.direction = direction
+                pet.facing_scale = float(direction)
+                cr.new_path()
+                renderer.draw(cr, pet)
+                self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
+        pet.state = STATE_STAND
+        pet.trigger_action("dance")
+        cr.new_path()
+        renderer.draw(cr, pet)
+        self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
 
 
 if __name__ == "__main__":

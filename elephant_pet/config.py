@@ -10,7 +10,13 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
-from .constants import MAX_LEVEL, OUTFIT_UNLOCK_LEVEL, VALID_OUTFITS, VALID_THEMES
+from .constants import (
+    MAX_LEVEL,
+    OUTFIT_UNLOCK_LEVEL,
+    VALID_OUTFITS,
+    VALID_PET_STYLES,
+    VALID_THEMES,
+)
 
 MAX_HISTORY_DAYS = 30
 VALID_HOTKEYS = tuple(f"f{i}" for i in range(1, 13)) + ("",)
@@ -80,6 +86,7 @@ class PetConfig:
     """Validated user preferences, XP progression, and hydration progress."""
 
     # Appearance & movement
+    pet_style: str = "photo"
     draw_scale: float = 2.0
     walk_speed: float = 0.65
     theme: str = "classic"
@@ -143,6 +150,8 @@ class PetConfig:
         self.sanitize()
 
     def sanitize(self) -> None:
+        if self.pet_style not in VALID_PET_STYLES:
+            self.pet_style = "photo"
         self.draw_scale = round(_clamp(self.draw_scale, 1.0, 3.0, 2.0), 2)
         self.walk_speed = round(_clamp(self.walk_speed, 0.25, 2.5, 0.65), 2)
         if self.theme not in VALID_THEMES:

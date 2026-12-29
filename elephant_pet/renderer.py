@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 
 import cairo
 
 from .constants import (
+    ASSET_DIR,
     EAR_IDLE_FLAP,
     EAR_WALK_FLAP,
     EYE_DARK,
@@ -189,6 +191,166 @@ class ElephantRenderer:
         self.last_tour_layout: ActionPillLayout | None = None
         self.last_focus_pill_rect: Rect | None = None
         self.hovered_focus_pill: bool = False
+        self._photo_cache: dict[str, cairo.ImageSurface | None] = {}
+
+    def _get_photo_sprite(self, pose: str) -> cairo.ImageSurface | None:
+        if pose in self._photo_cache:
+            return self._photo_cache[pose]
+        path = os.path.join(ASSET_DIR, f"elephant_photo_{pose}.png")
+        surf: cairo.ImageSurface | None = None
+        if os.path.isfile(path):
+            try:
+                surf = cairo.ImageSurface.create_from_png(path)
+            except Exception:
+                surf = None
+        self._photo_cache[pose] = surf
+        return surf
+
+    def _pick_photo_sprite(self, pet: PetState) -> tuple[cairo.ImageSurface, str]:
+        """Choose best available photo pose sprite, gracefully falling back to stand."""
+        candidates: list[str] = []
+        if pet.state == STATE_SLEEP:
+            candidates.append("sleep")
+        elif pet.state == STATE_SIT:
+            candidates.append("sit")
+        elif pet.state == STATE_WALK:
+            candidates.append("walk1" if math.sin(pet.leg_phase) >= 0 else "walk2")
+        elif pet.action in ("dance", "trumpet", "bubbles") or pet.reaction in ("head_tickled", "surprise"):
+            candidates.append("happy")
+        candidates.append("stand")
+
+        for pose in candidates:
+            surf = self._get_photo_sprite(pose)
+            if surf is not None:
+                return (surf, pose)
+        raise FileNotFoundError("elephant_photo_stand.png not available")
+
+    def _draw_photo_elephant(
+        self,
+        cr: cairo.Context,
+        pet: PetState,
+        facing: float,
+        scale: float,
+    ) -> None:
+        """Render the photorealistic baby elephant sprite with living procedural motion."""
+        surf, pose = self._pick_photo_sprite(pet)
+        img_w = max(1, surf.get_width())
+        img_h = max(1, surf.get_height())
+
+        # Target visual size aligned with pet geometry feet line (feet_anchor_y = 46 * scale)
+        target_h = 80.0
+        target_w = target_h * (img_w / img_h)
+        # Keep slight transparent pad beneath soles aligned accurately onto ground shadow
+        sole_ratio = 525.0 / 537.0
+
+        sx = 1.0
+        sy = 1.0
+        rot_deg = 0.0
+        lift_y = 0.0
+        tint_rgba: tuple[float, float, float, float] | None = None
+
+        if pet.state == STATE_SLEEP:
+            breath = math.sin(pet.frame * SLEEP_BREATH_SPEED * 0.75) * 0.022
+            if pose == "sleep":
+                sx = 1.0 + breath * 0.6
+                sy = 1.0 - breath
+            else:
+                sx = 1.10 + breath * 0.6
+                sy = 0.80 - breath
+                rot_deg = -2.8
+                lift_y = 2.0
+            tint_rgba = (0.12, 0.14, 0.28, 0.22)
+        elif pet.state == STATE_SIT:
+            breath = math.sin(pet.frame * 0.055) * 0.012
+            if pose == "sit":
+                sx = 1.0 - breath * 0.5
+                sy = 1.0 + breath
+            else:
+                sx = 1.07 - breath * 0.5
+                sy = 0.88 + breath
+                lift_y = 1.5
+        elif pet.state == STATE_WALK:
+            stride = math.sin(pet.leg_phase)
+            bounce = abs(math.sin(pet.leg_phase))
+            if pose in ("walk1", "walk2"):
+                lift_y = -bounce * 1.4
+                rot_deg = stride * 1.4
+            else:
+                lift_y = -bounce * 2.5
+                rot_deg = stride * 2.8
+                sx = 1.0 + (1.0 - bounce) * 0.028
+                sy = 1.0 - (1.0 - bounce) * 0.022
+        else:
+            breath = math.sin(pet.frame * 0.055) * 0.016
+            sx = 1.0 - breath * 0.55
+            sy = 1.0 + breath
+
+        if pet.action == "dance":
+            rot_deg += math.sin(pet.frame * 0.28) * 5.2
+            lift_y -= abs(math.sin(pet.frame * 0.28)) * 2.8
+        elif pet.action == "yawn":
+            sy *= 1.045
+            sx *= 0.975
+            rot_deg += 2.2
+        elif pet.reaction == "head_tickled":
+            rot_deg += math.sin(pet.frame * 0.48) * 3.8
+        elif pet.reaction == "surprise":
+            lift_y -= 4.0 * max(0.0, math.sin(pet.frame * 0.5))
+            sy *= 1.05
+            sx *= 0.96
+
+        # Photo faces LEFT naturally (direction < 0 -> unflipped; direction >= 0 -> mirrored)
+        photo_flip = -facing
+
+        cr.save()
+        cr.translate(0.0, 46.0 + lift_y)
+        cr.rotate(math.radians(rot_deg))
+        cr.scale(photo_flip * sx, sy)
+        # Draw sprite centered horizontally with soles anchored at y = 0
+        draw_x = -target_w * 0.5
+        draw_y = -target_h * sole_ratio
+        sc_x = target_w / img_w
+        sc_y = target_h / img_h
+
+        def _paint_sprite() -> None:
+            cr.save()
+            cr.translate(draw_x, draw_y)
+            cr.scale(sc_x, sc_y)
+            pat = cairo.SurfacePattern(surf)
+            pat.set_filter(cairo.FILTER_GOOD)
+            cr.set_source(pat)
+            cr.paint()
+            cr.restore()
+
+        if tint_rgba is not None:
+            cr.push_group()
+            _paint_sprite()
+            cr.set_operator(cairo.OPERATOR_ATOP)
+            cr.set_source_rgba(*tint_rgba)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            cr.pop_group_to_source()
+            cr.paint()
+        else:
+            _paint_sprite()
+
+        # Subtle warm sunlight / cozy evening tint across sprite alpha
+        if pet.time_period == TIME_EVENING:
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_ATOP)
+            cr.set_source_rgba(1.0, 0.68, 0.36, 0.08)
+            cr.rectangle(draw_x - 2, draw_y - 2, target_w + 4, target_h + 4)
+            cr.fill()
+            cr.restore()
+        elif pet.time_period == TIME_NIGHT and pet.state != STATE_SLEEP:
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_ATOP)
+            cr.set_source_rgba(0.14, 0.20, 0.42, 0.14)
+            cr.rectangle(draw_x - 2, draw_y - 2, target_w + 4, target_h + 4)
+            cr.fill()
+            cr.restore()
+
+        cr.restore()
 
     def compute_quick_bar_layout(self, pet: PetState) -> QuickBarLayout:
         geo = pet.geometry
@@ -287,16 +449,22 @@ class ElephantRenderer:
             shadow_scale *= 1.08
             shadow_alpha = min(0.28, shadow_alpha + 0.04)
 
+        use_photo = (
+            pet.config.pet_style == "photo"
+            and self._get_photo_sprite("stand") is not None
+        )
+        shadow_radius = (42.0 if use_photo else 36.0) * scale * shadow_scale
+
         cr.save()
         cr.translate(base_x + dance_sway * 0.5, base_y + 47.0 * scale)
         cr.scale(1.0, 0.24)
-        grad = cairo.RadialGradient(0, 0, 2, 0, 0, 36.0 * scale * shadow_scale)
+        grad = cairo.RadialGradient(0, 0, 2, 0, 0, shadow_radius)
         grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, shadow_alpha)
         grad.add_color_stop_rgba(0.7, 0.0, 0.0, 0.0, shadow_alpha * 0.55)
         grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0)
         cr.set_source(grad)
         cr.new_path()
-        cr.arc(0, 0, 36.0 * scale * shadow_scale, 0, 2 * math.pi)
+        cr.arc(0, 0, shadow_radius, 0, 2 * math.pi)
         cr.fill()
         cr.restore()
 
@@ -312,71 +480,89 @@ class ElephantRenderer:
         if pet.action == "dance":
             cr.rotate(math.radians(math.sin(pet.frame * 0.28) * 4.5))
         cr.translate(0.0, -feet_anchor_y)
-        cr.scale(facing * scale, scale)
 
-        sit = pet.state == STATE_SIT
-        sleeping = pet.state == STATE_SLEEP
-        breathe = self._compute_breathe(pet)
-        outfit = pet.active_outfit()
-
-        if sleeping:
-            head_y = -6.0
-            self._draw_tail(cr, pal, pet, sit=False, sleeping=True)
-            self._draw_tucked_sleep_feet(cr, pal)
-            self._draw_body(cr, pal, pet, sit=False, sleeping=True, breathe_amt=breathe)
-            self._draw_ears(cr, pal, head_y, EAR_IDLE_FLAP * 0.45, pet)
-            self._draw_head(cr, pal, head_y, sleeping=True, shake_x=0.0)
-            self._draw_trunk(cr, pal, pet, head_y, sleeping=True)
-            self._draw_face(cr, pal, pet, head_y, shake_x=0.0, sleeping=True)
-            if pet.config.show_tilakam:
-                self._draw_tilakam(cr, 18.0 + 10.6, head_y - 7.0, scale=0.72, rot_deg=0.0)
-                self._draw_brow_tripundra(cr, 18.0 + 11.2, head_y - 0.8, scale=0.72)
-            if pet.config.show_jewelry and outfit != "scarf":
-                self._draw_neck_garland(cr, 18.0, head_y + 15.0)
-            self._draw_outfit(cr, outfit, 18.0, head_y, sleeping=True)
-            if pet.time_period == TIME_NIGHT:
-                self._draw_night_ambience(cr, pet)
-            self._draw_sleep_zs(cr, pet)
+        if use_photo:
+            cr.scale(scale, scale)
+            if pet.state != STATE_SLEEP:
+                self._draw_dust_puffs(cr, pet)
+            self._draw_photo_elephant(cr, pet, facing, scale)
+            cr.scale(facing, 1.0)
+            if pet.state == STATE_SLEEP:
+                if pet.time_period == TIME_NIGHT:
+                    self._draw_night_ambience(cr, pet)
+                self._draw_sleep_zs(cr, pet)
+            else:
+                self._draw_food_if_eating(cr, pet)
+                self._draw_toy(cr, pet)
+                self._draw_droplets(cr, pet)
+                self._draw_soap_bubbles(cr, pet)
+                self._draw_notes(cr, pet)
         else:
-            head_y = -10.0 + (SIT_HEAD_DROP if sit else 0.0)
-            head_shake = 0.0
-            if pet.reaction == "head_tickled":
-                head_shake = 1.2 * math.sin(pet.frame * 0.42)
-            elif pet.reaction == "surprise":
-                head_shake = 0.45 * math.sin(pet.frame * 0.55)
-            elif pet.action == "yawn":
-                head_y -= 2.2 * math.sin(min(1.0, (95 - pet.action_ticks_left) / 28.0) * math.pi * 0.5)
-            elif pet.state == STATE_WALK:
-                head_y += 0.25 * math.sin(pet.leg_phase)
-            elif (
-                pet.state in (STATE_STAND, STATE_SIT)
-                and pet.reaction is None
-                and pet.action is None
-                and pet.idle_reaction_ticks <= 0
-            ):
-                head_y += 0.22 * math.sin(pet.frame * 0.025)
+            cr.scale(facing * scale, scale)
 
-            flap_amt = self._compute_ear_flap(pet)
+            sit = pet.state == STATE_SIT
+            sleeping = pet.state == STATE_SLEEP
+            breathe = self._compute_breathe(pet)
+            outfit = pet.active_outfit()
 
-            self._draw_dust_puffs(cr, pet)
-            self._draw_tail(cr, pal, pet, sit=sit, sleeping=False)
-            self._draw_legs(cr, pal, pet, sit=sit)
-            self._draw_body(cr, pal, pet, sit=sit, sleeping=False, breathe_amt=breathe)
-            self._draw_ears(cr, pal, head_y, flap_amt, pet)
-            self._draw_head(cr, pal, head_y, sleeping=False, shake_x=head_shake)
-            self._draw_trunk(cr, pal, pet, head_y, sleeping=False)
-            self._draw_face(cr, pal, pet, head_y, shake_x=head_shake, sleeping=False)
-            if pet.config.show_tilakam:
-                self._draw_tilakam(cr, 18.0 + head_shake + 11.0, head_y - 7.8, scale=0.78, rot_deg=0.0)
-                self._draw_brow_tripundra(cr, 18.0 + head_shake + 11.6, head_y - 1.2, scale=0.78)
-            if pet.config.show_jewelry and outfit != "scarf":
-                self._draw_neck_garland(cr, 18.0 + head_shake, head_y + 16.0)
-            self._draw_outfit(cr, outfit, 18.0 + head_shake, head_y, sleeping=False)
-            self._draw_food_if_eating(cr, pet)
-            self._draw_toy(cr, pet)
-            self._draw_droplets(cr, pet)
-            self._draw_soap_bubbles(cr, pet)
-            self._draw_notes(cr, pet)
+            if sleeping:
+                head_y = -6.0
+                self._draw_tail(cr, pal, pet, sit=False, sleeping=True)
+                self._draw_tucked_sleep_feet(cr, pal)
+                self._draw_body(cr, pal, pet, sit=False, sleeping=True, breathe_amt=breathe)
+                self._draw_ears(cr, pal, head_y, EAR_IDLE_FLAP * 0.45, pet)
+                self._draw_head(cr, pal, head_y, sleeping=True, shake_x=0.0)
+                self._draw_trunk(cr, pal, pet, head_y, sleeping=True)
+                self._draw_face(cr, pal, pet, head_y, shake_x=0.0, sleeping=True)
+                if pet.config.show_tilakam:
+                    self._draw_tilakam(cr, 18.0 + 10.6, head_y - 7.0, scale=0.72, rot_deg=0.0)
+                    self._draw_brow_tripundra(cr, 18.0 + 11.2, head_y - 0.8, scale=0.72)
+                if pet.config.show_jewelry and outfit != "scarf":
+                    self._draw_neck_garland(cr, 18.0, head_y + 15.0)
+                self._draw_outfit(cr, outfit, 18.0, head_y, sleeping=True)
+                if pet.time_period == TIME_NIGHT:
+                    self._draw_night_ambience(cr, pet)
+                self._draw_sleep_zs(cr, pet)
+            else:
+                head_y = -10.0 + (SIT_HEAD_DROP if sit else 0.0)
+                head_shake = 0.0
+                if pet.reaction == "head_tickled":
+                    head_shake = 1.2 * math.sin(pet.frame * 0.42)
+                elif pet.reaction == "surprise":
+                    head_shake = 0.45 * math.sin(pet.frame * 0.55)
+                elif pet.action == "yawn":
+                    head_y -= 2.2 * math.sin(min(1.0, (95 - pet.action_ticks_left) / 28.0) * math.pi * 0.5)
+                elif pet.state == STATE_WALK:
+                    head_y += 0.25 * math.sin(pet.leg_phase)
+                elif (
+                    pet.state in (STATE_STAND, STATE_SIT)
+                    and pet.reaction is None
+                    and pet.action is None
+                    and pet.idle_reaction_ticks <= 0
+                ):
+                    head_y += 0.22 * math.sin(pet.frame * 0.025)
+
+                flap_amt = self._compute_ear_flap(pet)
+
+                self._draw_dust_puffs(cr, pet)
+                self._draw_tail(cr, pal, pet, sit=sit, sleeping=False)
+                self._draw_legs(cr, pal, pet, sit=sit)
+                self._draw_body(cr, pal, pet, sit=sit, sleeping=False, breathe_amt=breathe)
+                self._draw_ears(cr, pal, head_y, flap_amt, pet)
+                self._draw_head(cr, pal, head_y, sleeping=False, shake_x=head_shake)
+                self._draw_trunk(cr, pal, pet, head_y, sleeping=False)
+                self._draw_face(cr, pal, pet, head_y, shake_x=head_shake, sleeping=False)
+                if pet.config.show_tilakam:
+                    self._draw_tilakam(cr, 18.0 + head_shake + 11.0, head_y - 7.8, scale=0.78, rot_deg=0.0)
+                    self._draw_brow_tripundra(cr, 18.0 + head_shake + 11.6, head_y - 1.2, scale=0.78)
+                if pet.config.show_jewelry and outfit != "scarf":
+                    self._draw_neck_garland(cr, 18.0 + head_shake, head_y + 16.0)
+                self._draw_outfit(cr, outfit, 18.0 + head_shake, head_y, sleeping=False)
+                self._draw_food_if_eating(cr, pet)
+                self._draw_toy(cr, pet)
+                self._draw_droplets(cr, pet)
+                self._draw_soap_bubbles(cr, pet)
+                self._draw_notes(cr, pet)
 
         self._draw_hearts(cr, pet)
         self._draw_sparkles(cr, pet)

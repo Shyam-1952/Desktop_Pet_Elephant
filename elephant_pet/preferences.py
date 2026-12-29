@@ -69,7 +69,9 @@ class _PetPreviewWidget(Gtk.DrawingArea):
         opacity: float,
         show_tilakam: bool = True,
         show_jewelry: bool = True,
+        pet_style: str = "photo",
     ) -> None:
+        self._cfg.pet_style = pet_style
         self._cfg.theme = theme
         self._cfg.outfit = outfit
         self._cfg.seasonal_outfits = seasonal
@@ -302,6 +304,7 @@ class PreferencesDialog(Gtk.Dialog):
             opacity,
             self.tilakam_chk.get_active(),
             self.jewelry_chk.get_active(),
+            self.style_combo.get_active_id() or "photo",
         )
 
     def _get_selected_theme(self) -> str:
@@ -336,6 +339,14 @@ class PreferencesDialog(Gtk.Dialog):
         xp_bar.set_fraction(frac)
         grid.attach(xp_bar, 0, row, 2, 1)
         row += 1
+
+        # Appearance style (Photorealistic baby elephant vs Cute Vector)
+        self.style_combo = Gtk.ComboBoxText()
+        self.style_combo.append("photo", "Realistic Baby Elephant (Photo)")
+        self.style_combo.append("vector", "Cute Chibi Vector (Themes/Outfits)")
+        self.style_combo.set_active_id(config.pet_style)
+        self.style_combo.connect("changed", self._sync_live_preview)
+        row = self._add_row(grid, row, "Pet style", self.style_combo)
 
         # Clickable visual theme swatch cards
         swatch_box = Gtk.Box(spacing=6)
@@ -590,6 +601,7 @@ class PreferencesDialog(Gtk.Dialog):
         self._chart.refresh(self._config)
 
     def _load_into_widgets(self, cfg: PetConfig) -> None:
+        self.style_combo.set_active_id(cfg.pet_style)
         self._set_selected_theme(cfg.theme)
         self.outfit_combo.set_active_id(cfg.outfit)
         self.tilakam_chk.set_active(cfg.show_tilakam)
@@ -630,6 +642,7 @@ class PreferencesDialog(Gtk.Dialog):
 
     def _collect_config(self) -> PetConfig:
         updated = self._config.copy()
+        updated.pet_style = self.style_combo.get_active_id() or "photo"
         updated.theme = self._get_selected_theme()
         updated.outfit = self.outfit_combo.get_active_id() or "auto"
         updated.show_tilakam = self.tilakam_chk.get_active()

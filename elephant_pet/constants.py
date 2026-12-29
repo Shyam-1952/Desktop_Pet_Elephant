@@ -8,6 +8,8 @@ from dataclasses import dataclass
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(PACKAGE_DIR)
 SOUND_DIR = os.path.join(PROJECT_DIR, "sounds")
+ASSET_DIR = os.path.join(PROJECT_DIR, "assets")
+VALID_PET_STYLES = ("photo", "vector")
 
 # Timing
 TICK_MS = 40  # 25 FPS
