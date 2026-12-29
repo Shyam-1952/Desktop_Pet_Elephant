@@ -312,6 +312,8 @@ class ElephantRenderer:
             self._draw_head(cr, pal, head_y, sleeping=True, shake_x=0.0)
             self._draw_trunk(cr, pal, pet, head_y, sleeping=True)
             self._draw_face(cr, pal, pet, head_y, shake_x=0.0, sleeping=True)
+            if pet.config.show_tilakam:
+                self._draw_tilakam(cr, 18.0 + 10.2, head_y - 6.4, scale=0.80, rot_deg=20.0)
             self._draw_outfit(cr, outfit, 18.0, head_y, sleeping=True)
             if pet.time_period == TIME_NIGHT:
                 self._draw_night_ambience(cr, pet)
@@ -345,6 +347,8 @@ class ElephantRenderer:
             self._draw_head(cr, pal, head_y, sleeping=False, shake_x=head_shake)
             self._draw_trunk(cr, pal, pet, head_y, sleeping=False)
             self._draw_face(cr, pal, pet, head_y, shake_x=head_shake, sleeping=False)
+            if pet.config.show_tilakam:
+                self._draw_tilakam(cr, 18.0 + head_shake + 10.6, head_y - 6.8, scale=0.88, rot_deg=20.0)
             self._draw_outfit(cr, outfit, 18.0 + head_shake, head_y, sleeping=False)
             self._draw_food_if_eating(cr, pet)
             self._draw_toy(cr, pet)
@@ -837,6 +841,49 @@ class ElephantRenderer:
             cr.move_to(head_x + 6, head_y + 12)
             cr.curve_to(head_x + 8, head_y + 14.2, head_x + 10, head_y + 14.2, head_x + 12, head_y + 12)
             cr.stroke()
+        cr.restore()
+
+    def _draw_tilakam(
+        self,
+        cr: cairo.Context,
+        cx: float,
+        cy: float,
+        scale: float = 0.88,
+        rot_deg: float = 20.0,
+    ) -> None:
+        """Draw Sri Venkateswara Swamy tilakam (Thiruman + Srichurnam) on forehead."""
+        cr.save()
+        cr.translate(cx, cy)
+        cr.rotate(math.radians(rot_deg))
+        cr.scale(scale, scale)
+
+        # Graceful white U-shaped Thiruman with traditional base stem
+        cr.set_source_rgba(0.99, 0.99, 0.97, 0.98)
+        cr.new_path()
+        cr.move_to(-3.6, -5.2)
+        cr.curve_to(-3.9, -0.5, -3.1, 3.0, -0.9, 3.6)
+        cr.line_to(-0.9, 4.9)
+        cr.line_to(0.9, 4.9)
+        cr.line_to(0.9, 3.6)
+        cr.curve_to(3.1, 3.0, 3.9, -0.5, 3.6, -5.2)
+        cr.line_to(2.0, -5.2)
+        cr.curve_to(2.1, -0.8, 1.5, 1.7, 0.0, 2.0)
+        cr.curve_to(-1.5, 1.7, -2.1, -0.8, -2.0, -5.2)
+        cr.close_path()
+        cr.fill_preserve()
+        cr.set_source_rgba(0.28, 0.28, 0.32, 0.36)
+        cr.set_line_width(0.38)
+        cr.stroke()
+
+        # Auspicious vermilion/kumkum center Srichurnam
+        cr.set_source_rgb(0.84, 0.10, 0.12)
+        cr.new_path()
+        cr.move_to(0.0, -5.6)
+        cr.curve_to(0.95, -3.0, 0.85, 0.4, 0.55, 1.65)
+        cr.curve_to(0.25, 2.05, -0.25, 2.05, -0.55, 1.65)
+        cr.curve_to(-0.85, 0.4, -0.95, -3.0, 0.0, -5.6)
+        cr.close_path()
+        cr.fill()
         cr.restore()
 
     # ------------------------------------------------------------------

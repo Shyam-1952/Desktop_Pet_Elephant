@@ -175,6 +175,7 @@ class DesktopPet(Gtk.Window):
             "theme",
             "outfit",
             "seasonal_outfits",
+            "show_tilakam",
             "draw_scale",
             "walk_speed",
             "auto_sleep_enabled",

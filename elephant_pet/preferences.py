@@ -61,10 +61,13 @@ class _PetPreviewWidget(Gtk.DrawingArea):
         self.connect("destroy", self._on_destroy)
         self._timer = GLib.timeout_add(60, self._tick)
 
-    def update_preview(self, theme: str, outfit: str, seasonal: bool, opacity: float) -> None:
+    def update_preview(
+        self, theme: str, outfit: str, seasonal: bool, opacity: float, show_tilakam: bool = True
+    ) -> None:
         self._cfg.theme = theme
         self._cfg.outfit = outfit
         self._cfg.seasonal_outfits = seasonal
+        self._cfg.show_tilakam = show_tilakam
         self._cfg.opacity = opacity
         self._cfg.sanitize()
         self.queue_draw()
@@ -281,7 +284,7 @@ class PreferencesDialog(Gtk.Dialog):
         outfit = self.outfit_combo.get_active_id() or "auto"
         seasonal = self.seasonal_chk.get_active()
         opacity = self.opacity_adj.get_value() / 100.0
-        self._preview.update_preview(theme, outfit, seasonal, opacity)
+        self._preview.update_preview(theme, outfit, seasonal, opacity, self.tilakam_chk.get_active())
 
     def _get_selected_theme(self) -> str:
         it = self.theme_combo.get_active_iter()
@@ -336,6 +339,12 @@ class PreferencesDialog(Gtk.Dialog):
         self.outfit_combo.set_active_id(config.outfit)
         self.outfit_combo.connect("changed", self._sync_live_preview)
         row = self._add_row(grid, row, "Outfit / accessory", self.outfit_combo)
+
+        self.tilakam_chk = Gtk.CheckButton(label="Show Sri Venkateswara Swamy tilakam")
+        self.tilakam_chk.set_active(config.show_tilakam)
+        self.tilakam_chk.connect("toggled", self._sync_live_preview)
+        grid.attach(self.tilakam_chk, 0, row, 2, 1)
+        row += 1
 
         self.seasonal_chk = Gtk.CheckButton(label="Seasonal effects in Auto mode")
         self.seasonal_chk.set_active(config.seasonal_outfits)
@@ -546,6 +555,7 @@ class PreferencesDialog(Gtk.Dialog):
     def _load_into_widgets(self, cfg: PetConfig) -> None:
         self._set_selected_theme(cfg.theme)
         self.outfit_combo.set_active_id(cfg.outfit)
+        self.tilakam_chk.set_active(cfg.show_tilakam)
         self.seasonal_chk.set_active(cfg.seasonal_outfits)
         self.scale_adj.set_value(cfg.draw_scale)
         self.opacity_adj.set_value(int(round(cfg.opacity * 100)))
@@ -584,6 +594,7 @@ class PreferencesDialog(Gtk.Dialog):
         updated = self._config.copy()
         updated.theme = self._get_selected_theme()
         updated.outfit = self.outfit_combo.get_active_id() or "auto"
+        updated.show_tilakam = self.tilakam_chk.get_active()
         updated.seasonal_outfits = self.seasonal_chk.get_active()
         updated.draw_scale = round(self.scale_adj.get_value(), 2)
         updated.opacity = round(self.opacity_adj.get_value() / 100.0, 2)
