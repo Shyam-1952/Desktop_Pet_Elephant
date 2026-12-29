@@ -313,7 +313,8 @@ class ElephantRenderer:
             self._draw_trunk(cr, pal, pet, head_y, sleeping=True)
             self._draw_face(cr, pal, pet, head_y, shake_x=0.0, sleeping=True)
             if pet.config.show_tilakam:
-                self._draw_tilakam(cr, 18.0 + 10.2, head_y - 6.2, scale=0.82, rot_deg=0.0)
+                self._draw_tilakam(cr, 18.0 + 10.6, head_y - 7.0, scale=0.72, rot_deg=0.0)
+                self._draw_brow_tripundra(cr, 18.0 + 11.2, head_y - 0.8, scale=0.72)
             self._draw_outfit(cr, outfit, 18.0, head_y, sleeping=True)
             if pet.time_period == TIME_NIGHT:
                 self._draw_night_ambience(cr, pet)
@@ -348,7 +349,8 @@ class ElephantRenderer:
             self._draw_trunk(cr, pal, pet, head_y, sleeping=False)
             self._draw_face(cr, pal, pet, head_y, shake_x=head_shake, sleeping=False)
             if pet.config.show_tilakam:
-                self._draw_tilakam(cr, 18.0 + head_shake + 10.6, head_y - 6.6, scale=0.90, rot_deg=0.0)
+                self._draw_tilakam(cr, 18.0 + head_shake + 11.0, head_y - 7.8, scale=0.78, rot_deg=0.0)
+                self._draw_brow_tripundra(cr, 18.0 + head_shake + 11.6, head_y - 1.2, scale=0.78)
             self._draw_outfit(cr, outfit, 18.0 + head_shake, head_y, sleeping=False)
             self._draw_food_if_eating(cr, pet)
             self._draw_toy(cr, pet)
@@ -705,6 +707,8 @@ class ElephantRenderer:
             tip_r = 3.0
 
         _draw_tapered_trunk(cr, pal, p0, p1, p2, segments=20, base_r=7.0, tip_r=tip_r)
+        if pet.config.show_tilakam:
+            self._draw_tapered_trunk_marks(cr, p0, p1, p2)
 
     def _draw_face(
         self,
@@ -841,6 +845,67 @@ class ElephantRenderer:
             cr.move_to(head_x + 6, head_y + 12)
             cr.curve_to(head_x + 8, head_y + 14.2, head_x + 10, head_y + 14.2, head_x + 12, head_y + 12)
             cr.stroke()
+        cr.restore()
+
+    def _draw_tapered_trunk_marks(
+        self,
+        cr: cairo.Context,
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        p2: tuple[float, float],
+    ) -> None:
+        """Draw delicate white & red temple dots along the trunk's Bezier centerline."""
+        cr.save()
+        for t, r_white, r_red in ((0.36, 1.75, 0.68), (0.56, 1.48, 0.58), (0.74, 1.22, 0.48)):
+            x = (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t ** 2 * p2[0]
+            y = (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t ** 2 * p2[1]
+            cr.set_source_rgba(0.99, 0.99, 0.96, 0.90)
+            cr.new_path()
+            cr.arc(x, y, r_white, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(0.84, 0.12, 0.14)
+            cr.new_path()
+            cr.arc(x, y, r_red, 0, 2 * math.pi)
+            cr.fill()
+        cr.restore()
+
+    def _draw_brow_tripundra(
+        self,
+        cr: cairo.Context,
+        cx: float,
+        cy: float,
+        scale: float = 0.78,
+    ) -> None:
+        """Draw 3 soft white horizontal vibhuti lines + center red bindu below the Namam."""
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(scale, scale)
+
+        # Tiny dot right beneath the Namam base stem
+        cr.set_source_rgba(0.99, 0.99, 0.96, 0.94)
+        cr.new_path()
+        cr.arc(0.0, -2.5, 1.35, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_source_rgb(0.84, 0.12, 0.14)
+        cr.new_path()
+        cr.arc(0.0, -2.5, 0.55, 0, 2 * math.pi)
+        cr.fill()
+
+        # Three traditional horizontal white vibhuti stripes
+        cr.set_source_rgba(0.99, 0.99, 0.96, 0.92)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_width(1.65)
+        for dy, half_w in ((0.6, 4.6), (2.7, 4.4), (4.8, 3.9)):
+            cr.new_path()
+            cr.move_to(-half_w, dy)
+            cr.curve_to(-half_w * 0.35, dy - 0.55, half_w * 0.35, dy - 0.55, half_w, dy)
+            cr.stroke()
+
+        # Auspicious red kumkum bindu centered on the middle stripe
+        cr.set_source_rgb(0.84, 0.12, 0.14)
+        cr.new_path()
+        cr.arc(0.0, 2.35, 1.2, 0, 2 * math.pi)
+        cr.fill()
         cr.restore()
 
     def _draw_tilakam(
