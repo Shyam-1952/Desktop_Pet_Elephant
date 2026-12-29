@@ -406,7 +406,8 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         self.assertIsNotNone(renderer.last_tour_layout)
         self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
 
-        # Quick bar + hover glow + status card (when no reaction bubble is active)
+        # Quick bar + hover glow + status card (when enabled and no reaction bubble is active)
+        pet.config.quick_bar_enabled = True
         pet.onboarding_step = None
         pet.reaction = None
         pet.reaction_text = None
