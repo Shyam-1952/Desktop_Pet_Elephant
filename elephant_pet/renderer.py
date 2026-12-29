@@ -239,7 +239,7 @@ class ElephantRenderer:
         bh = ext.height + 5.0 * (scale / 2.0) + btn_h + pad_y * 2
 
         bx = max(4.0, min(geo.win_w - bw - 4.0, geo.origin_x - bw / 2.0))
-        by = 4.0
+        by = max(4.0, geo.origin_y - 38.0 * scale - bh)
 
         btn_y = by + bh - pad_y - btn_h
         row_x = bx + (bw - row_w) / 2.0
@@ -1576,7 +1576,7 @@ class ElephantRenderer:
         bw = ring_r * 2 + gap + ext.width + dot_gap + pad_x * 2
         bh = max(ring_r * 2 + 8.0, ext.height + 10.0)
         bx = max(4.0, min(geo.win_w - bw - 4.0, geo.origin_x - bw / 2.0))
-        by = max(4.0, geo.origin_y - 48.0 * scale - bh)
+        by = max(4.0, geo.origin_y - 38.0 * scale - bh)
 
         _rounded_rect_path(cr, bx, by, bw, bh, bh / 2.0)
         bg = (0.20, 0.24, 0.34, 0.95) if self.hovered_focus_pill else (0.12, 0.14, 0.20, 0.88)
@@ -1627,7 +1627,7 @@ class ElephantRenderer:
         bw = ext.width + pad_x * 2
         bh = ext.height + pad_y * 2
         bx = max(4.0, min(geo.win_w - bw - 4.0, geo.origin_x - bw / 2.0))
-        by = max(4.0, geo.origin_y - 46.0 * scale - bh)
+        by = max(4.0, geo.origin_y - 38.0 * scale - bh)
         r = min(8.0, bh / 2.2)
 
         _rounded_rect_path(cr, bx + 1.2, by + 2.0, bw, bh, r)
@@ -2012,7 +2012,7 @@ class ElephantRenderer:
         pw = m_ext.width + 10.0 + btn_w + 14.0
         ph = btn_h + 10.0
         px = max(4.0, min(geo.win_w - pw - 4.0, geo.origin_x - pw / 2.0))
-        py = max(4.0, geo.origin_y - 46.0 * scale - ph)
+        py = max(4.0, geo.origin_y - 40.5 * scale - ph)
 
         _rounded_rect_path(cr, px, py, pw, ph, ph / 2.0)
         cr.set_source_rgba(0.12, 0.16, 0.22, 0.93)
@@ -2059,7 +2059,7 @@ class ElephantRenderer:
         pw = max(m_ext.width, btn_w) + 18.0
         ph = m_ext.height + btn_h + 18.0
         px = max(4.0, min(geo.win_w - pw - 4.0, geo.origin_x - pw / 2.0))
-        py = 4.0
+        py = max(4.0, geo.origin_y - 37.0 * scale - ph)
 
         _rounded_rect_path(cr, px + 1.2, py + 2.0, pw, ph, 10.0)
         cr.set_source_rgba(0, 0, 0, 0.22)
