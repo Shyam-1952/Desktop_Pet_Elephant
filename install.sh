@@ -5,7 +5,7 @@ set -e
 echo "Installing GTK3 + other dependencies..."
 sudo apt update
 sudo apt install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
-                     libnotify-bin python3-cairo python3-pynput
+                     libnotify-bin python3-cairo python3-pynput pulseaudio-utils
 
 echo ""
 echo "Done. Run the pet with:"

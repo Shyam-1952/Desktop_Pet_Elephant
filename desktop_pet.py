@@ -276,10 +276,12 @@ class DesktopPet(Gtk.Window):
         self.frame = 0
         self.leg_phase = 0.0
         self.walk_stop_phase = 0.0
-        self.state = STATE_STAND
         self.last_walk_sound_frame = 0
         self.dragging = False
         self.drag_offset = (0, 0)
+        self._last_input_direction = None
+        self._skip_next_release = False
+        self._reminder_dialog = None
 
 
         self.mouse_down_x = 0
@@ -493,25 +495,30 @@ class DesktopPet(Gtk.Window):
     # Click-through
     # ---------------------------------------------------------------
     def on_map(self, widget, event):
-        self.update_input_shape()
+        self.update_input_shape(force=True)
         return False
 
-    def update_input_shape(self):
+    def update_input_shape(self, force=False):
         win = self.get_window()
         if win is None:
+            return
+
+        if not force and self._last_input_direction == self.direction:
             return
 
         try:
             region = cairo.Region()
 
             def add_rect(x, y, width, height):
+                if self.direction < 0:
+                    x = WIN_W - (x + width)
                 rect = cairo.Region(
                     cairo.RectangleInt(x, y, width, height)
                 )
                 region.union(rect)
 
             # -------------------------------------------------------
-            # Elephant input areas
+            # Elephant input areas (defined for direction >= 0)
             # -------------------------------------------------------
 
             # Main body
@@ -533,6 +540,7 @@ class DesktopPet(Gtk.Window):
             add_rect(35, 95, 45, 65)
 
             win.input_shape_combine_region(region, 0, 0)
+            self._last_input_direction = self.direction
 
         except Exception as e:
             print("Could not set input shape:", e)
@@ -835,6 +843,8 @@ class DesktopPet(Gtk.Window):
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
 
             if not self.dragging:
+                self._skip_next_release = True
+                self.mouse_pressed = False
                 self.action = None
                 self.action_ticks_left = 0
                 self.food_type = None
@@ -877,6 +887,12 @@ class DesktopPet(Gtk.Window):
     def on_button_release(self, widget, event):
 
         if event.button == 1:
+
+            if self._skip_next_release:
+                self._skip_next_release = False
+                self.mouse_pressed = False
+                self.dragging = False
+                return True
 
             was_dragging = self.dragging
 
@@ -1139,6 +1155,9 @@ class DesktopPet(Gtk.Window):
     # ---------------------------------------------------------------
     
     def start_water_reminder(self):
+        if self.state == STATE_SLEEP:
+            self.wake_up()
+
         self.reminder_snooze_until = 0
 
         self.reminder_pending = True
@@ -1149,14 +1168,24 @@ class DesktopPet(Gtk.Window):
         self.trigger_action(
             "reminder",
             REMINDER_DISPLAY_TICKS
-        )    
-    
-    
+        )
+
+
     def check_water_reminder(self):
         now = time.localtime()
 
+        # Do not interrupt sleep, other animations, dragging, or an open dialog.
+        if (
+            self.state == STATE_SLEEP
+            or self.action is not None
+            or self.reaction is not None
+            or self.dragging
+            or self._reminder_dialog is not None
+        ):
+            return
+
         # -----------------------------------------------------------
-        # 5-minute repeat after "No"
+        # Snoozed repeat after "No" (REMINDER_SNOOZE_MIN minutes)
         # -----------------------------------------------------------
         if (
             self.reminder_snooze_until > 0
@@ -1176,16 +1205,8 @@ class DesktopPet(Gtk.Window):
 
             return
 
-        # Do not interrupt another animation.
-        if (
-            self.action is not None
-            or self.reaction is not None
-            or self.dragging
-        ):
-            return
-
         # -----------------------------------------------------------
-        # Normal 30-minute reminder
+        # Normal scheduled reminder (REMINDER_INTERVAL_MIN minutes)
         # -----------------------------------------------------------
         current_slot = (
             now.tm_hour,
@@ -1211,43 +1232,40 @@ class DesktopPet(Gtk.Window):
             )
 
     def ask_water_question(self):
+        if self._reminder_dialog is not None:
+            return
+
         dialog = Gtk.MessageDialog(
-            parent=self,
-            modal=True,
+            parent=None,
+            modal=False,
             message_type=Gtk.MessageType.QUESTION,
             buttons=Gtk.ButtonsType.YES_NO,
             text="Did you drink water?"
         )
-
+        dialog.set_position(Gtk.WindowPosition.CENTER)
+        dialog.set_keep_above(True)
         dialog.format_secondary_text(
             "Your desktop elephant wants to know. 💧"
         )
 
-        response = dialog.run()
-        dialog.destroy()
-
-        if response == Gtk.ResponseType.YES:
-            self.reminder_pending = False
-            self.reminder_question_ticks = 0
-            self.reminder_snooze_until = 0
-
-        elif response == Gtk.ResponseType.NO:
+        def on_response(dlg, response):
             self.reminder_pending = False
             self.reminder_question_ticks = 0
 
-            self.reminder_snooze_until = (
-                time.time()
-                + (REMINDER_SNOOZE_MIN * 60)
-            )
+            if response == Gtk.ResponseType.YES:
+                self.reminder_snooze_until = 0
+            else:
+                self.reminder_snooze_until = (
+                    time.time()
+                    + (REMINDER_SNOOZE_MIN * 60)
+                )
 
-        else:
-            self.reminder_pending = False
-            self.reminder_question_ticks = 0
+            self._reminder_dialog = None
+            dlg.destroy()
 
-            self.reminder_snooze_until = (
-                time.time()
-                + (REMINDER_SNOOZE_MIN * 60)
-            )
+        dialog.connect("response", on_response)
+        self._reminder_dialog = dialog
+        dialog.show_all()
 
 
     def start_feeding(self, food_type):
@@ -1381,9 +1399,6 @@ class DesktopPet(Gtk.Window):
         ):
             self.play_sound(name)
 
-        if name == "eat":
-            self.play_sound("click")
-
         if name == "reminder":
             try:
                 subprocess.Popen(
@@ -1492,31 +1507,6 @@ class DesktopPet(Gtk.Window):
                     if choice != "ear"
                 ]
 
-        if (
-            self.last_idle_reaction_type in choices
-            and len(choices) > 1
-        ):
-            alternate_choices = [
-                choice
-                for choice in choices
-                if choice != self.last_idle_reaction_type
-            ]
-
-            self.idle_reaction_type = random.choice(
-                alternate_choices
-            )
-
-        else:
-            self.idle_reaction_type = random.choice(
-                choices
-            )
-        if self.idle_reaction_type == "tail":
-            self.ear_reaction_side = None
-
-        self.last_idle_reaction_type = (
-            self.idle_reaction_type
-        )
-
         # -----------------------------------------------------------
         # React differently based on recent user interaction
         # -----------------------------------------------------------
@@ -1527,67 +1517,37 @@ class DesktopPet(Gtk.Window):
         ):
 
             if self.last_interaction == INTERACTION_EAR:
-                preferred_choices = [
+                choices = [
                     choice
                     for choice in choices
                     if choice != "ear"
-                ]
-
-                if preferred_choices:
-                    self.idle_reaction_type = random.choice(
-                        preferred_choices
-                    )
+                ] or choices
 
             elif self.last_interaction == INTERACTION_TRUNK:
-                preferred_choices = [
+                choices = [
                     choice
                     for choice in choices
                     if choice != "trunk"
-                ]
+                ] or choices
 
-                if preferred_choices:
-                    self.idle_reaction_type = random.choice(
-                        preferred_choices
-                    )
+        if (
+            self.last_idle_reaction_type in choices
+            and len(choices) > 1
+        ):
+            choices = [
+                choice
+                for choice in choices
+                if choice != self.last_idle_reaction_type
+            ]
 
-        # -----------------------------------------------------------
-        # Fallback selection
-        # -----------------------------------------------------------
-
-        if self.idle_reaction_type is None:
-            self.idle_reaction_type = random.choice(
-                choices
-            )
+        self.idle_reaction_type = random.choice(choices)
+        if self.idle_reaction_type == "tail":
+            self.ear_reaction_side = None
 
         self.last_idle_reaction_type = (
             self.idle_reaction_type
         )
-        
-    # ---------------------------------------------------------------
-    # Animation helpers
-    # ---------------------------------------------------------------
 
-    def get_walk_phase(self):
-        return math.sin(self.leg_phase)
-
-    def get_walk_phase_opposite(self):
-        return math.sin(self.leg_phase + math.pi)
-
-    def get_breath_phase(self):
-        return math.sin(self.frame * SLEEP_BREATH_SPEED)
-
-    def get_idle_sway(self):
-        return math.sin(self.frame * 0.035)
-
-    def get_idle_ear_motion(self):
-        return math.sin(self.frame * 0.08)
-
-    def get_idle_tail_motion(self):
-        return math.sin(self.frame * 0.06)
-
-    def get_idle_trunk_motion(self):
-        return math.sin(self.frame * 0.055)
-        
     # ---------------------------------------------------------------
     def tick(self):
         self.frame += 1
@@ -1597,7 +1557,7 @@ class DesktopPet(Gtk.Window):
         # -----------------------------------------------------------
         # Water reminder response delay
         # -----------------------------------------------------------
-        if self.reminder_question_ticks > 0:
+        if self.reminder_question_ticks > 0 and self.state != STATE_SLEEP:
             self.reminder_question_ticks -= 1
 
             if self.reminder_question_ticks <= 0:
@@ -2002,11 +1962,7 @@ class DesktopPet(Gtk.Window):
                     int(self.y)
                 )
 
-        # -----------------------------------------------------------
-        # Mouse-hover eye movement disabled.
-        # Eyes remain fixed unless a reaction changes them.
-        # -----------------------------------------------------------
-        self.attention_x = 0
+        self.update_input_shape()
         self.queue_draw()
 
         # -----------------------------------------------------------
@@ -2201,55 +2157,6 @@ class DesktopPet(Gtk.Window):
                 sit=False,
                 sleeping=True
             )
-
-            # Sleeping closed eyes
-            cr.set_source_rgb(0.08, 0.08, 0.08)
-            cr.set_line_width(1.5)
-            cr.set_line_cap(cairo.LINE_CAP_ROUND)
-
-            # Sleeping closed eyelids
-            cr.set_source_rgb(
-                0.08,
-                0.08,
-                0.08
-            )
-
-            cr.set_line_width(1.4)
-            cr.set_line_cap(cairo.LINE_CAP_ROUND)
-
-            # Left closed eye
-            cr.move_to(
-                12,
-                sleep_head_y - 3
-            )
-
-            cr.curve_to(
-                13.2,
-                sleep_head_y - 1.5,
-                15.8,
-                sleep_head_y - 1.5,
-                17,
-                sleep_head_y - 3
-            )
-
-            # Right closed eye
-            cr.move_to(
-                25,
-                sleep_head_y - 3
-            )
-
-            cr.curve_to(
-                26.2,
-                sleep_head_y - 1.5,
-                28.8,
-                sleep_head_y - 1.5,
-                30,
-                sleep_head_y - 3
-            )
-
-            cr.stroke()
-
-            cr.stroke()
 
             # Small sleeping "Z"
             z_phase = self.frame % 60
@@ -3543,12 +3450,34 @@ class DesktopPet(Gtk.Window):
         # -----------------------------------------------------------
         # Eye
         # -----------------------------------------------------------
-        # Do not draw the normal eye while sleeping.
-        # Sleeping eyes are drawn separately by on_draw().
         if sleeping:
-            return
 
-        if self.blink:
+            cr.set_source_rgb(
+                0.08,
+                0.08,
+                0.08
+            )
+
+            cr.set_line_width(1.4)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+
+            cr.move_to(
+                ex - 3,
+                ey
+            )
+
+            cr.curve_to(
+                ex - 1.8,
+                ey + 1.5,
+                ex + 1.8,
+                ey + 1.5,
+                ex + 3,
+                ey
+            )
+
+            cr.stroke()
+
+        elif self.blink:
 
             cr.set_source_rgb(
                 0.08,
@@ -3714,6 +3643,7 @@ class DesktopPet(Gtk.Window):
                 0,
                 math.pi
             )
+            cr.stroke()
 
         elif self.action == "eat":
             cr.arc(
@@ -3723,6 +3653,7 @@ class DesktopPet(Gtk.Window):
                 0,
                 math.pi
             )
+            cr.stroke()
 
 
         elif self.reaction == "happy":
