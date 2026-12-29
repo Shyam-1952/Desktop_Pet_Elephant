@@ -313,7 +313,7 @@ class ElephantRenderer:
             self._draw_trunk(cr, pal, pet, head_y, sleeping=True)
             self._draw_face(cr, pal, pet, head_y, shake_x=0.0, sleeping=True)
             if pet.config.show_tilakam:
-                self._draw_tilakam(cr, 18.0 + 10.2, head_y - 6.4, scale=0.80, rot_deg=20.0)
+                self._draw_tilakam(cr, 18.0 + 10.2, head_y - 6.2, scale=0.82, rot_deg=0.0)
             self._draw_outfit(cr, outfit, 18.0, head_y, sleeping=True)
             if pet.time_period == TIME_NIGHT:
                 self._draw_night_ambience(cr, pet)
@@ -348,7 +348,7 @@ class ElephantRenderer:
             self._draw_trunk(cr, pal, pet, head_y, sleeping=False)
             self._draw_face(cr, pal, pet, head_y, shake_x=head_shake, sleeping=False)
             if pet.config.show_tilakam:
-                self._draw_tilakam(cr, 18.0 + head_shake + 10.6, head_y - 6.8, scale=0.88, rot_deg=20.0)
+                self._draw_tilakam(cr, 18.0 + head_shake + 10.6, head_y - 6.6, scale=0.90, rot_deg=0.0)
             self._draw_outfit(cr, outfit, 18.0 + head_shake, head_y, sleeping=False)
             self._draw_food_if_eating(cr, pet)
             self._draw_toy(cr, pet)
@@ -848,8 +848,8 @@ class ElephantRenderer:
         cr: cairo.Context,
         cx: float,
         cy: float,
-        scale: float = 0.88,
-        rot_deg: float = 20.0,
+        scale: float = 0.90,
+        rot_deg: float = 0.0,
     ) -> None:
         """Draw Sri Venkateswara Swamy tilakam (Thiruman + Srichurnam) on forehead."""
         cr.save()
