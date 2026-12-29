@@ -79,7 +79,7 @@ class ConfigAndXPTests(unittest.TestCase):
         )
         self.assertEqual(cfg.draw_scale, 3.0)
         self.assertEqual(cfg.theme, "classic")
-        self.assertEqual(cfg.outfit, "auto")
+        self.assertEqual(cfg.outfit, "none")
         self.assertEqual(cfg.hotkey_toggle, "f9")
         self.assertEqual(cfg.hotkey_log_water, "f10")
         self.assertEqual(cfg.custom_water_message, "Sip some H2O!")
@@ -215,11 +215,13 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         outfit: str = "auto",
         hour: int = 12,
         day: datetime.date = datetime.date(2026, 6, 15),
+        seasonal_outfits: bool = True,
     ) -> PetState:
         cfg = PetConfig(
             draw_scale=2.0,
             theme=theme,
             outfit=outfit,
+            seasonal_outfits=seasonal_outfits,
             remember_position=False,
             water_date=day.isoformat(),
             custom_water_message="Drink H2O!",

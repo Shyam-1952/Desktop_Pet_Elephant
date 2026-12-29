@@ -83,8 +83,8 @@ class PetConfig:
     draw_scale: float = 2.0
     walk_speed: float = 0.65
     theme: str = "classic"
-    outfit: str = "auto"
-    seasonal_outfits: bool = True
+    outfit: str = "none"
+    seasonal_outfits: bool = False
     remember_position: bool = True
     last_x: Optional[int] = None
     last_y: Optional[int] = None
@@ -146,8 +146,8 @@ class PetConfig:
         if self.theme not in VALID_THEMES:
             self.theme = "classic"
         if self.outfit not in VALID_OUTFITS:
-            self.outfit = "auto"
-        self.seasonal_outfits = _as_bool(self.seasonal_outfits, True)
+            self.outfit = "none"
+        self.seasonal_outfits = _as_bool(self.seasonal_outfits, False)
         self.remember_position = _as_bool(self.remember_position, True)
 
         if not isinstance(self.monitor_mode, str) or not self.monitor_mode:
