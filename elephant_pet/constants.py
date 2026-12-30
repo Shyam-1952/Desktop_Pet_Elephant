@@ -153,6 +153,7 @@ VALID_OUTFITS = tuple(OUTFIT_LABELS.keys())
 # Dedicated sound map (all 17 .wav files in sounds/)
 SOUND_FILES = {
     "walk": "walk.wav",
+    "gajjelu_step": "gajjelu_step.wav",
     "spray": "spray.wav",
     "trumpet": "trumpet.wav",
     "wave": "wave.wav",
@@ -174,6 +175,7 @@ SOUND_FILES = {
 
 SOUND_COOLDOWNS = {
     "walk": 0.45,
+    "gajjelu_step": 0.22,
     "click": 0.08,
     "spray": 0.6,
     "trumpet": 0.8,

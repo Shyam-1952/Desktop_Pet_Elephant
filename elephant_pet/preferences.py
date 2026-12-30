@@ -293,18 +293,22 @@ class PreferencesDialog(Gtk.Dialog):
         return combo
 
     def _sync_live_preview(self, *_args) -> None:
+        style = self.style_combo.get_active_id() or "photo"
+        is_vector = style == "vector"
+        if hasattr(self, "_vector_only_widgets"):
+            for w in self._vector_only_widgets:
+                w.set_sensitive(is_vector)
         theme = self._get_selected_theme()
         outfit = self.outfit_combo.get_active_id() or "auto"
-        seasonal = self.seasonal_chk.get_active()
         opacity = self.opacity_adj.get_value() / 100.0
         self._preview.update_preview(
             theme,
             outfit,
-            seasonal,
+            False,
             opacity,
             self.tilakam_chk.get_active(),
             self.jewelry_chk.get_active(),
-            self.style_combo.get_active_id() or "photo",
+            style,
         )
 
     def _get_selected_theme(self) -> str:
@@ -383,11 +387,15 @@ class PreferencesDialog(Gtk.Dialog):
         grid.attach(self.jewelry_chk, 0, row, 2, 1)
         row += 1
 
-        self.seasonal_chk = Gtk.CheckButton(label="Seasonal effects in Auto mode")
-        self.seasonal_chk.set_active(config.seasonal_outfits)
-        self.seasonal_chk.connect("toggled", self._sync_live_preview)
-        grid.attach(self.seasonal_chk, 0, row, 2, 1)
-        row += 1
+        self._vector_only_widgets = [
+            swatch_box,
+            self.outfit_combo,
+            self.tilakam_chk,
+            self.jewelry_chk,
+        ]
+        is_vector = config.pet_style == "vector"
+        for w in self._vector_only_widgets:
+            w.set_sensitive(is_vector)
 
         self.scale_adj = Gtk.Adjustment(value=config.draw_scale, lower=1.0, upper=3.0, step_increment=0.1)
         scale_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -606,7 +614,6 @@ class PreferencesDialog(Gtk.Dialog):
         self.outfit_combo.set_active_id(cfg.outfit)
         self.tilakam_chk.set_active(cfg.show_tilakam)
         self.jewelry_chk.set_active(cfg.show_jewelry)
-        self.seasonal_chk.set_active(cfg.seasonal_outfits)
         self.scale_adj.set_value(cfg.draw_scale)
         self.opacity_adj.set_value(int(round(cfg.opacity * 100)))
         self.speed_adj.set_value(cfg.walk_speed)
@@ -647,7 +654,6 @@ class PreferencesDialog(Gtk.Dialog):
         updated.outfit = self.outfit_combo.get_active_id() or "auto"
         updated.show_tilakam = self.tilakam_chk.get_active()
         updated.show_jewelry = self.jewelry_chk.get_active()
-        updated.seasonal_outfits = self.seasonal_chk.get_active()
         updated.draw_scale = round(self.scale_adj.get_value(), 2)
         updated.opacity = round(self.opacity_adj.get_value() / 100.0, 2)
         updated.walk_speed = round(self.speed_adj.get_value(), 2)

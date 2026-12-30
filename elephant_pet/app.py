@@ -172,6 +172,7 @@ class DesktopPet(Gtk.Window):
         monitor_changed = updated.monitor_mode != self.config.monitor_mode
 
         for field_name in (
+            "pet_style",
             "theme",
             "outfit",
             "seasonal_outfits",
@@ -747,6 +748,18 @@ class DesktopPet(Gtk.Window):
                 self.queue_draw()
                 return True
 
+        if event.button == 1 and self.pet.action == "toy" and self.pet.toy is not None:
+            tx, ty = self.geometry.local_to_window(
+                float(self.pet.toy["x"]), float(self.pet.toy["y"]), self.pet.direction
+            )
+            if math.hypot(event.x - tx, event.y - ty) <= 18.0 * self.geometry.scale:
+                self.pet.toy["vy"] = -3.8
+                self.pet.toy["vx"] = 0.9 if self.pet.config.pet_style == "photo" else -1.2
+                self.pet.toy_bump_ticks = 14
+                self.pet.spawn_sparkles(5)
+                self.sound.play("toy")
+                return True
+
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
             if not self.pet.dragging:
                 self._skip_next_release = True
@@ -865,6 +878,8 @@ class DesktopPet(Gtk.Window):
             self.screen_h,
             self.screen_x,
             self.screen_y,
+            bottom_margin=self.config.bottom_margin,
+            edge_margin=self.config.edge_margin,
         )
         self.move(int(self.pet.x), int(self.pet.y))
         return True

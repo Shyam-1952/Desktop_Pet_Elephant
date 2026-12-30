@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import math
 import os
 import random
 import tempfile
@@ -466,7 +467,7 @@ class ReminderFocusAndStateTests(unittest.TestCase):
     def test_photo_style_renders_all_states_and_sanitizes(self) -> None:
         cfg = PetConfig(pet_style="invalid")
         self.assertEqual(cfg.pet_style, "photo")
-        pet = self._make_pet()
+        pet = self._make_pet(hour=23)
         pet.config.pet_style = "photo"
         pet.config.onboarding_done = True
         pet.onboarding_step = None
@@ -474,7 +475,111 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         geo = pet.geometry
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, geo.win_w, geo.win_h)
         cr = cairo.Context(surf)
-        self.assertIsNotNone(renderer._get_photo_sprite("stand"))
+
+        # All core photorealistic sprites + all-sides turnaround + articulated rig + tray icon load cleanly
+        for pose in ("stand", "blink", "sit", "sleep", "happy", "play", "front", "front_blink", "front_sit", "quarter", "back"):
+            self.assertIsNotNone(renderer._get_photo_sprite(pose), f"Missing sprite: {pose}")
+        self.assertTrue(renderer._ensure_photo_rig())
+        self.assertIn("body_idle", renderer._rig_surfaces)
+        self.assertIn("trunk", renderer._rig_surfaces)
+        self.assertIn("eye_blink", renderer._rig_surfaces)
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(SOUND_DIR), "assets", "tray_icon.png")))
+
+        # Verify front -> 3/4 quarter -> side pose selection & rendering across facing_angle
+        pet.action = None
+        pet.reaction = None
+        pet.state = STATE_STAND
+        pet.facing_angle = 0.0
+        pet.blink = False
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "front")
+        pet.blink = True
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "front_blink")
+        pet.blink = False
+        pet.state = STATE_SIT
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "front_sit")
+        pet.state = STATE_STAND
+        pet.facing_angle = 0.5
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "quarter")
+        pet.facing_angle = 1.0
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "stand")
+        for ang in (0.0, 0.5, 1.0):
+            pet.facing_angle = ang
+            cr.new_path()
+            renderer.draw(cr, pet)
+            self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
+        # Smooth walk_blend ramp up & settle down
+        pet.start_walk()
+        for _ in range(15):
+            pet.tick()
+        self.assertGreater(pet.walk_blend, 0.85)
+        pet.stand()
+        for _ in range(25):
+            pet.tick()
+        self.assertEqual(pet.walk_blend, 0.0)
+
+        # Drag drop spawns landing dust puffs
+        pet.dust_puffs.clear()
+        pet.begin_drag()
+        pet.end_drag()
+        self.assertGreaterEqual(len(pet.dust_puffs), 3)
+
+        # Verify lateral-sequence 4-leg kinematics: stance plants flat, swing lifts & bends knee
+        ang_s, lift_s, knee_s = renderer._elephant_leg_kinematics(0.0, 0.0, 11.0, 22.0, 17.5)
+        self.assertGreater(ang_s, 0.0)
+        self.assertEqual(lift_s, 0.0)
+        self.assertEqual(knee_s, 0.0)
+        ang_w, lift_w, knee_w = renderer._elephant_leg_kinematics(math.pi * 1.6, 0.0, 11.0, 22.0, 17.5)
+        self.assertLess(lift_w, -10.0)
+        self.assertLess(knee_w, -8.0)
+
+        # Render articulated walk cycle across full stride (left & right + blinking mid-step + per-foot shadows)
+        pet.state = STATE_WALK
+        pet.walk_blend = 1.0
+        for phase in (0.0, 1.57, 3.14, 4.71):
+            pet.leg_phase = phase
+            for direction in (-1, 1):
+                pet.direction = direction
+                pet.facing_scale = float(direction)
+                pet.blink = phase == 3.14
+                cr.new_path()
+                renderer.draw(cr, pet)
+                self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+        pet.blink = False
+
+        # Idle articulated rig renders cleanly with live trunk sway & focus halo
+        pet.stand()
+        pet.walk_blend = 0.0
+        pet.start_focus(25)
+        pet.state = STATE_STAND
+        cr.new_path()
+        renderer.draw(cr, pet)
+        self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+        pet.stop_focus()
+
+        # Verify side-angle fallback pose selection (sit, sleep, happy, play, eat, blink)
+        pet.reaction = None
+        pet.reaction_text = None
+        pet.facing_angle = 1.0
+        pet.state = STATE_STAND
+        pet.blink = True
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "blink")
+        pet.blink = False
+        pet.state = STATE_SIT
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "sit")
+        pet.state = STATE_SLEEP
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "sleep")
+        pet.wake_up()
+        pet.trigger_action("trumpet")
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "happy")
+        pet.toss_toy("ball")
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "play")
+        pet.start_feeding("apple")
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "play")
+        pet.food_ticks_left = 20
+        self.assertEqual(renderer._pick_photo_sprite(pet)[1], "happy")
+        pet.food_type = None
+        pet.action = None
 
         for state_name in (STATE_STAND, STATE_WALK, STATE_SIT, STATE_SLEEP):
             pet.state = state_name
@@ -485,11 +590,124 @@ class ReminderFocusAndStateTests(unittest.TestCase):
                 renderer.draw(cr, pet)
                 self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
 
+        for action_name in ("dance", "spray", "bubbles", "trumpet", "yawn"):
+            pet.state = STATE_STAND
+            pet.trigger_action(action_name)
+            for _ in range(12):
+                pet.tick()
+            cr.new_path()
+            renderer.draw(cr, pet)
+            self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
         pet.state = STATE_STAND
-        pet.trigger_action("dance")
+        pet.toss_toy("ball")
+        for _ in range(15):
+            pet.tick()
         cr.new_path()
         renderer.draw(cr, pet)
         self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
+    def test_temple_charm_patrol_pause_petals_stretch_and_chimes(self) -> None:
+        played: list[list[str]] = []
+        cfg = PetConfig(pet_style="photo", draw_scale=2.0, onboarding_done=True)
+        geo = PetGeometry(scale=2.0)
+        sound = SoundManager(sound_dir=SOUND_DIR, enabled=True, volume=70, runner=played.append, clock=FakeClock())
+        pet = PetState(cfg, geo, 1920, 1080, sound=sound, rng=random.Random(3))
+        pet.onboarding_step = None
+
+        # 1. Corner patrol pause stops briefly, then resumes to next corner
+        pet.start_walk()
+        pet.x, pet.y = pet.walk_waypoints[pet.walk_index]
+        old_idx = pet.walk_index
+        pet.tick()
+        self.assertEqual(pet.state, STATE_STAND)
+        self.assertGreater(pet.patrol_pause_ticks, 0)
+        pet.patrol_pause_ticks = 1
+        pet.tick()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertEqual(pet.walk_index, (old_idx + 1) % len(pet.walk_waypoints))
+
+        # 2. Wake-up stretch + happy gajjelu chime
+        pet.sleep()
+        pet.wake_up()
+        self.assertGreater(pet.wake_stretch_ticks, 0)
+        pet.start_reaction("happy", "Yay!")
+        self.assertTrue(any("gajjelu_step.wav" in cmd[-1] for cmd in played))
+
+        # 3. Marigold & jasmine petals drift and render cleanly
+        pet.spawn_petals(18)
+        self.assertEqual(len(pet.petals), 18)
+        y0 = float(pet.petals[0]["y"])
+        pet.tick()
+        self.assertGreater(float(pet.petals[0]["y"]), y0)
+
+        renderer = ElephantRenderer()
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, geo.win_w, geo.win_h)
+        cr = cairo.Context(surf)
+        cr.new_path()
+        renderer.draw(cr, pet)
+        self.assertEqual([op for op in cr.copy_path() if op[0] != cairo.PATH_MOVE_TO], [])
+
+        # 4. Double-blink schedules quick second blink
+        pet.reaction = None
+        pet.reaction_text = None
+        pet.wake_stretch_ticks = 0
+        pet.blink = True
+        pet.blink_ticks = 1
+        pet._pending_double_blink = True
+        pet.tick()
+        self.assertFalse(pet.blink)
+        self.assertEqual(pet.next_blink_ticks, 5)
+
+    def test_reminder_pauses_and_resumes_walking(self) -> None:
+        pet = self._make_pet()
+        # 1. Active patrol walk -> water reminder pauses -> Drank resumes walking
+        pet.start_walk()
+        self.assertEqual(pet.state, STATE_WALK)
+        pet.start_water_reminder(notify=False)
+        self.assertEqual(pet.state, STATE_STAND)
+        pet.confirm_reminder()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 2. Active patrol walk -> water reminder pauses -> Later (snooze) resumes walking
+        pet.start_water_reminder(notify=False)
+        self.assertEqual(pet.state, STATE_STAND)
+        pet.snooze_water_reminder()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 3. Break reminder -> Done resumes walking
+        pet._pause_walk_for_reminder()
+        pet.reminders.trigger(notify=False, kind=WaterReminderController.KIND_BREAK)
+        self.assertEqual(pet.state, STATE_STAND)
+        pet.confirm_reminder()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 4. Reminder timeout resumes walking automatically
+        pet.start_water_reminder(notify=False)
+        pet.reminders.prompt_ticks_left = 1
+        pet.tick()
+        self.assertEqual(pet.state, STATE_WALK)
+
+        # 5. Sitting (not walking) -> reminder -> Drank stays sitting
+        pet.sit()
+        pet.start_water_reminder(notify=False)
+        self.assertEqual(pet.state, STATE_SIT)
+        pet.confirm_reminder()
+        self.assertEqual(pet.state, STATE_SIT)
+
+        # 6. Multi-angle facing_angle turns to side (1.0) while walking, back to front (0.0) when standing/reminding
+        pet.onboarding_step = None
+        pet.start_walk()
+        for _ in range(25):
+            pet.tick()
+        self.assertGreater(pet.facing_angle, 0.9)
+        pet.start_water_reminder(notify=False)
+        for _ in range(25):
+            pet.tick()
+        self.assertLess(pet.facing_angle, 0.1)
 
 
 if __name__ == "__main__":

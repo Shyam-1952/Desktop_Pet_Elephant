@@ -149,6 +149,7 @@ class PetState:
 
         self.direction = -1
         self.facing_scale = -1.0  # Smooth horizontal turn easing (-1..+1)
+        self.facing_angle = 0.0  # Smooth depth turn: 0.0 = front (facing user), 1.0 = side profile
         self.state = STATE_STAND
         self.auto_walking = False
         self.follow_mouse = False
@@ -164,6 +165,14 @@ class PetState:
         self.frame = 0
         self.leg_phase = 0.0
         self.walk_stop_phase = 0.0
+        self.walk_blend = 0.0  # Smooth 0..1 ramp for photo articulated walk start/stop
+        self.patrol_pause_ticks = 0  # Corner pause countdown while patrolling
+        self.wake_stretch_ticks = 0  # Cozy stretch animation after waking from sleep
+        self._resume_walk_after_reminder = False
+        self._saved_auto_walking = False
+        self._saved_one_shot_target: Optional[tuple[float, float]] = None
+        self._last_footfall_quarter = -1
+        self._pending_double_blink = False
         self.last_walk_sound_frame = 0
         self.scale_x = 1.0
         self.scale_y = 1.0
@@ -191,6 +200,7 @@ class PetState:
         self.food_type: Optional[str] = None
         self.food_ticks_left = 0
         self.toy: Optional[dict[str, float | str]] = None
+        self.toy_bump_ticks = 0
 
         self.reaction: Optional[str] = None
         self.reaction_ticks_left = 0
@@ -232,6 +242,7 @@ class PetState:
         self.notes: list[dict[str, float | str]] = []
         self.soap_bubbles: list[dict[str, float]] = []
         self.confetti: list[dict[str, float | tuple[float, float, float]]] = []
+        self.petals: list[dict[str, float | tuple[float, float, float]]] = []
 
     def active_outfit(self) -> str:
         """Resolve which cosmetic accessory to draw (hats removed)."""
@@ -246,12 +257,14 @@ class PetState:
         return "none"
 
     def award_xp(self, amount: int) -> bool:
-        """Grant friendship XP and celebrate level-ups with confetti."""
+        """Grant friendship XP and celebrate level-ups with confetti and temple petals."""
         new_lv, leveled = self.config.add_xp(amount)
         if leveled:
             self.spawn_confetti(28)
+            self.spawn_petals(18)
             self.spawn_sparkles(10)
             self.sound.play("focus_done")
+            self.sound.play("gajjelu_step")
             self.start_reaction("happy", f"Level {new_lv}!")
         return leveled
 
@@ -405,6 +418,7 @@ class PetState:
     def start_walk(self) -> None:
         self.sound.play("start")
         self.auto_walking = True
+        self.patrol_pause_ticks = 0
         self.follow_mouse = False
         self.fetch_target = None
         self.one_shot_target = None
@@ -442,6 +456,8 @@ class PetState:
 
     def stand(self) -> None:
         self.auto_walking = False
+        self.patrol_pause_ticks = 0
+        self._resume_walk_after_reminder = False
         self.follow_mouse = False
         self.fetch_target = None
         self.one_shot_target = None
@@ -455,6 +471,8 @@ class PetState:
     def sit(self) -> None:
         self.sound.play("stop")
         self.auto_walking = False
+        self.patrol_pause_ticks = 0
+        self._resume_walk_after_reminder = False
         self.follow_mouse = False
         self.fetch_target = None
         self.one_shot_target = None
@@ -468,6 +486,8 @@ class PetState:
     def sleep(self) -> None:
         self.sound.play("sleep")
         self.auto_walking = False
+        self.patrol_pause_ticks = 0
+        self._resume_walk_after_reminder = False
         self.follow_mouse = False
         self.fetch_target = None
         self.one_shot_target = None
@@ -490,17 +510,21 @@ class PetState:
     def wake_up(self) -> None:
         self.sound.play("wake")
         self.auto_walking = False
+        self.patrol_pause_ticks = 0
         self.one_shot_target = None
         self._reset_idle_timer()
         self.walk_stop_phase = 0.0
         self.leg_phase = 0.0
+        self.wake_stretch_ticks = 32  # Slow cozy wake-up stretch
         self.state = STATE_STAND
-        self.impulse_squash(0.94, 1.07)
+        self.impulse_squash(0.92, 1.09)
         self.set_mood(MOOD_NEUTRAL)
 
     def go_home(self) -> None:
         self.sound.play("home")
         self.auto_walking = False
+        self.patrol_pause_ticks = 0
+        self._resume_walk_after_reminder = False
         self.follow_mouse = False
         self.fetch_target = None
         self.auto_slept_by_idle = False
@@ -560,6 +584,9 @@ class PetState:
         self.walk_stop_phase = self.leg_phase
         self.state = STATE_STAND
         self.impulse_squash(1.10, 0.90)
+        for _ in range(3):
+            self._spawn_dust_puff()
+        self.sound.play("gajjelu_step")
         self._reset_idle_timer(extra_min=60, extra_max=120)
 
     def remember_interaction(self, interaction: str) -> None:
@@ -583,6 +610,7 @@ class PetState:
         self.food_ticks_left = 0
         self.set_mood(MOOD_EXCITED, 180)
         self.impulse_squash(0.88, 1.15)
+        self.sound.play("gajjelu_step")
         self.start_reaction("surprise", "Whoa!")
         self.spawn_sparkles(6)
 
@@ -638,16 +666,28 @@ class PetState:
             return False
         self.food_type = None
         self.food_ticks_left = 0
-        self.toy = {
-            "kind": toy_type,
-            "x": 54.0,
-            "y": -28.0,
-            "vx": -1.35,
-            "vy": -1.6,
-            "angle": 0.0,
-            "bounces": 0.0,
-            "life": float(TOY_TICKS),
-        }
+        if self.config.pet_style == "photo":
+            self.toy = {
+                "kind": toy_type,
+                "x": 63.0,
+                "y": 14.0,
+                "vx": -0.35,
+                "vy": -2.4,
+                "angle": 0.0,
+                "bounces": 0.0,
+                "life": float(TOY_TICKS),
+            }
+        else:
+            self.toy = {
+                "kind": toy_type,
+                "x": 54.0,
+                "y": -28.0,
+                "vx": -1.35,
+                "vy": -1.6,
+                "angle": 0.0,
+                "bounces": 0.0,
+                "life": float(TOY_TICKS),
+            }
         self.action = "toy"
         self.action_ticks_left = TOY_TICKS
         self.set_mood(MOOD_EXCITED, 180)
@@ -706,6 +746,7 @@ class PetState:
         self.reaction_ticks_left = durations.get(reaction, REACTION_TICKS)
         if reaction == "happy":
             self.spawn_hearts(3)
+            self.sound.play("gajjelu_step")
 
     def start_focus(self, minutes: int = 25, mode: str = FocusTimer.MODE_FOCUS) -> None:
         if self.state == STATE_SLEEP:
@@ -722,9 +763,48 @@ class PetState:
         self.start_reaction("head_tickled", "Timer stopped")
         self.sound.play("stop")
 
+    def _pause_walk_for_reminder(self) -> None:
+        """Pause gracefully while asking for water/break so it resumes right after."""
+        was_walking = (
+            self.state == STATE_WALK
+            or (self.auto_walking and self.patrol_pause_ticks > 0)
+            or self.one_shot_target is not None
+        )
+        if not was_walking or self.fetch_target is not None or self.follow_mouse:
+            self._resume_walk_after_reminder = False
+            return
+        self._resume_walk_after_reminder = True
+        self._saved_auto_walking = self.auto_walking
+        self._saved_one_shot_target = self.one_shot_target
+        self.patrol_pause_ticks = 0
+        self.walk_stop_phase = self.leg_phase
+        self.state = STATE_STAND
+
+    def _resume_walk_after_reminder_now(self) -> None:
+        """Immediately resume walking if a reminder paused an active walk."""
+        if not self._resume_walk_after_reminder:
+            return
+        self._resume_walk_after_reminder = False
+        if self.dragging or self.state == STATE_SLEEP or self.focus.is_focusing:
+            return
+        self.auto_walking = self._saved_auto_walking
+        self.one_shot_target = self._saved_one_shot_target
+        self._saved_one_shot_target = None
+        target = self.one_shot_target or (
+            self.walk_waypoints[self.walk_index]
+            if self.auto_walking and self.walk_waypoints
+            else None
+        )
+        if target is not None:
+            self._face_toward(target[0] - self.x, target[1] - self.y)
+        self.patrol_pause_ticks = 0
+        self.walk_stop_phase = 0.0
+        self.state = STATE_WALK
+
     def start_water_reminder(self, notify: bool = True) -> None:
         if self.state == STATE_SLEEP:
             self.wake_up()
+        self._pause_walk_for_reminder()
         self.reminders.trigger(notify=notify, kind=WaterReminderController.KIND_WATER)
         self.sound.play("reminder")
         self.impulse_squash(0.95, 1.06)
@@ -738,6 +818,7 @@ class PetState:
             self.spawn_sparkles(6)
             self.sound.play("click")
             self.award_xp(XP_BREAK)
+            self._resume_walk_after_reminder_now()
         else:
             self.confirm_drank_water()
 
@@ -750,12 +831,15 @@ class PetState:
         self.spawn_sparkles(10 if hit_goal else 6)
         if hit_goal:
             self.spawn_confetti(24)
+            self.spawn_petals(20)
             self.sound.play("focus_done")
+            self.sound.play("gajjelu_step")
         else:
             self.sound.play("click")
         self.award_xp(XP_WATER)
         self.undo_ticks_left = 100  # 4 s undo window
         self.undo_xp_granted = XP_WATER
+        self._resume_walk_after_reminder_now()
         return (count, goal, hit_goal)
 
     def undo_water_log(self) -> tuple[int, int]:
@@ -790,6 +874,7 @@ class PetState:
     def snooze_water_reminder(self) -> int:
         minutes = self.reminders.snooze()
         self.start_reaction("head_tickled", f"Later ({minutes}m)")
+        self._resume_walk_after_reminder_now()
         return minutes
 
     # ------------------------------------------------------------------
@@ -837,10 +922,35 @@ class PetState:
                 }
             )
 
+    def spawn_petals(self, count: int = 16) -> None:
+        """Shower drifting marigold-orange and jasmine-white temple flower petals."""
+        palette = (
+            (0.99, 0.58, 0.10),  # Marigold bright orange
+            (0.98, 0.72, 0.16),  # Golden marigold
+            (0.99, 0.98, 0.92),  # Jasmine white
+            (0.98, 0.93, 0.80),  # Soft cream jasmine
+        )
+        for _ in range(count):
+            self.petals.append(
+                {
+                    "x": self._rng.uniform(-44.0, 46.0),
+                    "y": self._rng.uniform(-62.0, -34.0),
+                    "vx": self._rng.uniform(-0.45, 0.45),
+                    "vy": self._rng.uniform(0.32, 0.68),
+                    "sway_phase": self._rng.uniform(0.0, math.pi * 2),
+                    "angle": self._rng.uniform(0.0, math.pi * 2),
+                    "spin": self._rng.uniform(-0.10, 0.10),
+                    "size": self._rng.uniform(2.6, 4.2),
+                    "color": self._rng.choice(palette),
+                    "life": float(self._rng.randint(85, 130)),
+                }
+            )
+
     def _spawn_dust_puff(self) -> None:
+        dx = -36.0 if self.config.pet_style == "photo" else -20.0
         self.dust_puffs.append(
             {
-                "x": self._rng.uniform(-26.0, -14.0),
+                "x": self._rng.uniform(dx - 6.0, dx + 6.0),
                 "y": 46.0 + self._rng.uniform(-1.5, 1.5),
                 "vx": self._rng.uniform(-0.55, -0.2),
                 "vy": self._rng.uniform(-0.25, -0.05),
@@ -850,10 +960,11 @@ class PetState:
         )
 
     def _spawn_note(self) -> None:
+        nx, ny = (44.0, -48.0) if self.config.pet_style == "photo" else (38.0, -44.0)
         self.notes.append(
             {
-                "x": 38.0 + self._rng.uniform(-3.0, 4.0),
-                "y": -44.0 + self._rng.uniform(-3.0, 3.0),
+                "x": nx + self._rng.uniform(-3.0, 4.0),
+                "y": ny + self._rng.uniform(-3.0, 3.0),
                 "vx": self._rng.uniform(0.15, 0.45),
                 "vy": self._rng.uniform(-0.8, -0.45),
                 "glyph": self._rng.choice(("\u266A", "\u266B")),
@@ -862,10 +973,11 @@ class PetState:
         )
 
     def _spawn_soap_bubble(self) -> None:
+        bx, by = (45.0, -41.0) if self.config.pet_style == "photo" else (43.0, -34.0)
         self.soap_bubbles.append(
             {
-                "x": 43.0 + self._rng.uniform(-2.0, 2.0),
-                "y": -34.0 + self._rng.uniform(-2.0, 2.0),
+                "x": bx + self._rng.uniform(-2.0, 2.0),
+                "y": by + self._rng.uniform(-2.0, 2.0),
                 "vx": self._rng.uniform(0.25, 0.85),
                 "vy": self._rng.uniform(-0.95, -0.4),
                 "r": self._rng.uniform(2.6, 5.2),
@@ -918,6 +1030,12 @@ class PetState:
         self.frame += 1
         moved = False
 
+        # Smooth start/stop walk easing for articulated photo rig (0 = stand, 1 = full stride)
+        wb_target = 1.0 if self.state == STATE_WALK and not self.dragging else 0.0
+        self.walk_blend += (wb_target - self.walk_blend) * (0.16 if wb_target > 0.5 else 0.20)
+        if abs(wb_target - self.walk_blend) < 0.015:
+            self.walk_blend = wb_target
+
         # Smooth elastic squash/stretch & smooth horizontal turn transition
         self.scale_x += (1.0 - self.scale_x) * 0.22
         self.scale_y += (1.0 - self.scale_y) * 0.22
@@ -925,6 +1043,18 @@ class PetState:
         self.facing_scale += (target_facing - self.facing_scale) * 0.28
         if abs(target_facing - self.facing_scale) < 0.02:
             self.facing_scale = target_facing
+
+        # Smooth multi-angle turn: face user (0.0) when calm/sitting/reminding, turn side (1.0) when walking/playing
+        side_activity = (
+            self.state == STATE_WALK
+            or self.fetch_target is not None
+            or self.follow_mouse
+            or self.action in ("toy", "eat", "spray", "bubbles", "trumpet", "wave", "flap", "dance")
+        )
+        angle_target = 0.0 if (self.reminders.prompt_active or self.onboarding_step is not None) else (1.0 if side_activity else 0.0)
+        self.facing_angle += (angle_target - self.facing_angle) * 0.20
+        if abs(angle_target - self.facing_angle) < 0.02:
+            self.facing_angle = angle_target
 
         # Smooth window fade (F9 hide/show) & bubble/hover fades
         self.window_alpha += (self.fade_target - self.window_alpha) * 0.28
@@ -957,12 +1087,29 @@ class PetState:
             if self.undo_ticks_left <= 0:
                 self.undo_xp_granted = 0
 
+        if self.toy_bump_ticks > 0:
+            self.toy_bump_ticks -= 1
+
+        if self.wake_stretch_ticks > 0:
+            self.wake_stretch_ticks -= 1
+
+        # Patrol corner pause: breathe, blink & look around briefly before walking to next corner
+        if self.patrol_pause_ticks > 0:
+            self.patrol_pause_ticks -= 1
+            if self.patrol_pause_ticks <= 0 and self.auto_walking and not self.dragging and not self.focus.is_focusing:
+                self.walk_index = (self.walk_index + 1) % len(self.walk_waypoints)
+                nxt = self.walk_waypoints[self.walk_index]
+                self._face_toward(nxt[0] - self.x, nxt[1] - self.y)
+                self.state = STATE_WALK
+
         # Focus timer completion
         finished_mode = self.focus.poll_completed()
         if finished_mode is not None:
             if finished_mode == FocusTimer.MODE_FOCUS:
                 self.sound.play("focus_done")
+                self.sound.play("gajjelu_step")
                 self.spawn_confetti(24)
+                self.spawn_petals(20)
                 self.spawn_sparkles(10)
                 self.set_mood(MOOD_EXCITED, 360)
                 self.start_reaction("happy", "Focus done! Break?")
@@ -985,10 +1132,12 @@ class PetState:
             focusing=self.focus.is_focusing,
         )
         if due_kind is not None:
+            self._pause_walk_for_reminder()
             self.reminders.trigger(notify=True, kind=due_kind)
             self.sound.play("reminder")
             self.impulse_squash(0.95, 1.06)
-        self.reminders.tick_prompt(sleeping=(self.state == STATE_SLEEP))
+        if self.reminders.tick_prompt(sleeping=(self.state == STATE_SLEEP)):
+            self._resume_walk_after_reminder_now()
 
         # Periodic time-of-day mood check
         self.time_check_ticks -= 1
@@ -1074,12 +1223,13 @@ class PetState:
                     self.spawn_sparkles(5)
 
             if self.action == "spray" and self.frame % 2 == 0:
+                sx, sy = (45.0, -40.0) if self.config.pet_style == "photo" else (42.0, -34.0)
                 self.droplets.append(
                     {
-                        "x": 42.0 + self._rng.uniform(-2.0, 2.0),
-                        "y": -34.0 + self._rng.uniform(-2.0, 2.0),
+                        "x": sx + self._rng.uniform(-2.0, 2.0),
+                        "y": sy + self._rng.uniform(-2.0, 2.0),
                         "vx": self._rng.uniform(1.8, 3.8),
-                        "vy": self._rng.uniform(-2.0, 0.7),
+                        "vy": self._rng.uniform(-2.2, 0.5),
                         "life": 35.0,
                         "r": self._rng.uniform(1.8, 2.8),
                     }
@@ -1090,6 +1240,7 @@ class PetState:
 
             if self.action == "dance" and self.frame % 16 == 0:
                 self._spawn_note()
+                self.sound.play("gajjelu_step")
                 if self.frame % 32 == 0:
                     self.spawn_sparkles(2)
 
@@ -1120,20 +1271,27 @@ class PetState:
                 self.state_before_action = None
                 self._reset_idle_timer()
 
-        # Blinking & smooth eyelid transition
+        # Blinking & smooth eyelid transition (with occasional natural quick double-blink!)
         if self.reaction is not None or self.state == STATE_SLEEP or self.action == "yawn":
             self.blink = False
             self.blink_ticks = 0
+            self._pending_double_blink = False
         elif self.blink_ticks > 0:
             self.blink_ticks -= 1
             if self.blink_ticks <= 0:
                 self.blink = False
-                self.next_blink_ticks = self._next_blink_interval()
+                if self._pending_double_blink:
+                    self._pending_double_blink = False
+                    self.next_blink_ticks = 5  # Quick natural second blink!
+                else:
+                    self.next_blink_ticks = self._next_blink_interval()
         else:
             self.next_blink_ticks -= 1
             if self.next_blink_ticks <= 0:
                 self.blink = True
                 self.blink_ticks = BLINK_DURATION_TICKS
+                if self._rng.random() < 0.22:
+                    self._pending_double_blink = True
 
         lid_target = 1.0 if (self.state == STATE_SLEEP or self.action == "yawn" or self.blink) else 0.0
         lid_speed = 0.52 if self.blink else 0.24
@@ -1169,7 +1327,16 @@ class PetState:
                 if self.state != STATE_WALK:
                     self.state = STATE_WALK
                 follow_speed = max(1.6, self.config.walk_speed * 2.2)
-                self.leg_phase += WALK_LEG_SWING * 1.4
+                if self.config.pet_style == "photo":
+                    self.leg_phase += (follow_speed / max(self.geometry.scale, 0.5)) * 0.292
+                    q = int((self.leg_phase / (math.pi * 0.5)) % 4)
+                    if q != self._last_footfall_quarter:
+                        self._last_footfall_quarter = q
+                        self.sound.play("gajjelu_step")
+                        if q in (0, 2):
+                            self._spawn_dust_puff()
+                else:
+                    self.leg_phase += WALK_LEG_SWING * 1.4
                 self.x += follow_speed * (tx - self.x) / dist
                 self.y += follow_speed * (ty - self.y) / dist
                 self._face_toward(tx - self.x, ty - self.y)
@@ -1184,7 +1351,11 @@ class PetState:
         if self.state == STATE_WALK and not self.dragging:
             is_fetch = self.fetch_target is not None
             speed = max(2.2, self.config.walk_speed * 3.0) if is_fetch else self.config.walk_speed
-            self.leg_phase += WALK_LEG_SWING * (1.8 if is_fetch else max(0.5, min(2.0, speed / 0.65)))
+            if self.config.pet_style == "photo":
+                # Lock angular leg gait directly to ground pixels moved so planted soles NEVER slide!
+                self.leg_phase += (speed / max(self.geometry.scale, 0.5)) * 0.292
+            else:
+                self.leg_phase += WALK_LEG_SWING * (1.8 if is_fetch else max(0.5, min(2.0, speed / 0.65)))
             target: Optional[tuple[float, float]] = None
             if is_fetch:
                 target = self.fetch_target
@@ -1209,15 +1380,26 @@ class PetState:
                         self.direction = -1
                         self.impulse_squash(1.06, 0.94)
                     elif self.auto_walking:
-                        self.walk_index = (self.walk_index + 1) % len(self.walk_waypoints)
-                        nxt = self.walk_waypoints[self.walk_index]
-                        self._face_toward(nxt[0] - self.x, nxt[1] - self.y)
+                        # Pause naturally at each patrol corner to breathe, blink & look around
+                        self.walk_stop_phase = self.leg_phase
+                        self.state = STATE_STAND
+                        self.patrol_pause_ticks = self._rng.randint(65, 120)
+                        if self._rng.random() < 0.45:
+                            self.idle_reaction_type = self._rng.choice(("trunk", "ear"))
+                            self.idle_reaction_ticks = self._rng.randint(28, 46)
                 else:
                     self.x += speed * dx / dist
                     self.y += speed * dy / dist
                     moved = True
                     self._face_toward(dx, dy)
-                    if self.frame - self.last_walk_sound_frame >= WALK_SOUND_INTERVAL_FRAMES:
+                    if self.config.pet_style == "photo":
+                        q = int((self.leg_phase / (math.pi * 0.5)) % 4)
+                        if q != self._last_footfall_quarter:
+                            self._last_footfall_quarter = q
+                            self.sound.play("gajjelu_step")
+                            if q in (0, 2):
+                                self._spawn_dust_puff()
+                    elif self.frame - self.last_walk_sound_frame >= WALK_SOUND_INTERVAL_FRAMES:
                         self.sound.play("walk")
                         self.last_walk_sound_frame = self.frame
                         self._spawn_dust_puff()
@@ -1245,16 +1427,31 @@ class PetState:
                 self.sound.play("toy")
 
         # Elephant playfully bumps the toy back up with its trunk!
-        if 30.0 <= tx <= 46.0 and ty >= 26.0 and vx < 0:
-            vx = self._rng.uniform(0.65, 1.15)
-            vy = -self._rng.uniform(2.8, 3.8)
-            self.impulse_squash(0.92, 1.10)
-            self.spawn_sparkles(3)
-            self.sound.play("toy")
-
-        if tx > 58.0:
-            tx = 58.0
-            vx = -abs(vx) * 0.85
+        if self.config.pet_style == "photo":
+            if 48.0 <= tx <= 63.0 and ty >= 22.0 and vx < 0:
+                vx = self._rng.uniform(0.35, 0.70)
+                vy = -self._rng.uniform(2.6, 3.3)
+                self.toy_bump_ticks = 14
+                self.impulse_squash(0.94, 1.08)
+                self.spawn_sparkles(3)
+                self.sound.play("toy")
+            if tx > 64.0:
+                tx = 64.0
+                vx = -abs(vx) * 0.85
+            elif tx < 48.0:
+                tx = 48.0
+                vx = abs(vx) * 0.85
+        else:
+            if 30.0 <= tx <= 46.0 and ty >= 24.0 and vx < 0:
+                vx = self._rng.uniform(0.65, 1.15)
+                vy = -self._rng.uniform(2.8, 3.8)
+                self.toy_bump_ticks = 14
+                self.impulse_squash(0.92, 1.10)
+                self.spawn_sparkles(3)
+                self.sound.play("toy")
+            if tx > 58.0:
+                tx = 58.0
+                vx = -abs(vx) * 0.85
 
         self.toy["x"] = tx
         self.toy["y"] = ty
@@ -1310,4 +1507,15 @@ class PetState:
             }
             for c in self.confetti
             if float(c["life"]) - 1 > 0
+        ]
+        self.petals = [
+            {
+                **p,
+                "x": float(p["x"]) + float(p["vx"]) + math.sin(self.frame * 0.08 + float(p["sway_phase"])) * 0.35,
+                "y": float(p["y"]) + float(p["vy"]),
+                "angle": float(p["angle"]) + float(p["spin"]),
+                "life": float(p["life"]) - 1,
+            }
+            for p in self.petals
+            if float(p["life"]) - 1 > 0
         ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import dataclass
@@ -181,6 +182,28 @@ def _draw_tapered_trunk(
     cr.restore()
 
 
+# Per-pose normalized metrics so the baby elephant's body, head & garland stay
+# identical in scale and rock-solid horizontally across every animation frame.
+# Tuple: (target_local_height, garland_nx, sole_ratio)
+PHOTO_POSE_METRICS: dict[str, tuple[float, float, float]] = {
+    "stand":       (80.0, 0.326, 0.9870),
+    "blink":       (79.0, 0.323, 0.9959),
+    "sit":         (81.5, 0.349, 0.9938),
+    "sleep":       (62.5, 0.321, 0.9947),
+    "happy":       (89.5, 0.350, 0.9947),
+    "play":        (78.5, 0.376, 0.9952),
+    # Multi-angle 2.5D/3D companion sprites (exact measured dimensions & baselines)
+    "front":       (82.0, 0.493, 0.9953),
+    "front_blink": (82.0, 0.493, 0.9953),
+    "front_happy": (90.0, 0.493, 0.9953),
+    "front_sit":   (80.0, 0.493, 0.9953),
+    "quarter":     (82.0, 0.397, 0.9938),
+    "back":        (80.0, 0.486, 0.9953),
+    "eat":         (80.0, 0.350, 0.9940),
+}
+PHOTO_GARLAND_ANCHOR_X = -16.6  # Left-facing local x of stand.png's garland center
+
+
 class ElephantRenderer:
     """Renders PetState onto a Cairo context with themes, outfits, toys, and UI."""
 
@@ -192,6 +215,271 @@ class ElephantRenderer:
         self.last_focus_pill_rect: Rect | None = None
         self.hovered_focus_pill: bool = False
         self._photo_cache: dict[str, cairo.ImageSurface | None] = {}
+        self._rig_loaded: bool = False
+        self._rig_meta: dict | None = None
+        self._rig_surfaces: dict[str, cairo.ImageSurface] = {}
+
+    def _ensure_photo_rig(self) -> bool:
+        """Lazy-load articulated leg rig slices from assets/rig/ once per renderer."""
+        if self._rig_loaded:
+            return self._rig_meta is not None
+        self._rig_loaded = True
+        rig_dir = os.path.join(ASSET_DIR, "rig")
+        meta_path = os.path.join(rig_dir, "rig_meta.json")
+        if not os.path.isfile(meta_path):
+            return False
+        try:
+            with open(meta_path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+            required = ("body", "tail")
+            names = list(required) + [
+                f"{leg}_{seg}"
+                for leg in ("fr", "fl", "br", "bl")
+                for seg in ("upper", "lower", "full")
+            ]
+            loaded: dict[str, cairo.ImageSurface] = {}
+            for name in names:
+                p = os.path.join(rig_dir, f"{name}.png")
+                if not os.path.isfile(p):
+                    return False
+                loaded[name] = cairo.ImageSurface.create_from_png(p)
+            eye_p = os.path.join(rig_dir, "eye_blink.png")
+            if os.path.isfile(eye_p):
+                loaded["eye_blink"] = cairo.ImageSurface.create_from_png(eye_p)
+            for opt in ("body_idle", "trunk"):
+                op = os.path.join(rig_dir, f"{opt}.png")
+                if os.path.isfile(op):
+                    loaded[opt] = cairo.ImageSurface.create_from_png(op)
+            self._rig_meta = meta
+            self._rig_surfaces = loaded
+            return True
+        except Exception:
+            self._rig_meta = None
+            self._rig_surfaces = {}
+            return False
+
+    @staticmethod
+    def _elephant_leg_kinematics(
+        phi: float,
+        offset: float,
+        max_swing_deg: float,
+        max_lift_px: float,
+        max_knee_deg: float,
+        stance_frac: float = 0.58,
+    ) -> tuple[float, float, float]:
+        """Lateral-sequence single-foot elephant leg kinematics in left-facing sprite space."""
+        u = ((phi - offset) % (2.0 * math.pi)) / (2.0 * math.pi)
+        if u < stance_frac:
+            # Planted stance: constant angular sweep forward (+max) -> backward (-max)
+            t = u / stance_frac
+            ang = max_swing_deg * (1.0 - 2.0 * t)
+            return (ang, 0.0, 0.0)
+        # Swing: peel foot off ground, bend slightly at knee, arc forward
+        s = (u - stance_frac) / (1.0 - stance_frac)
+        e = 0.5 - 0.5 * math.cos(math.pi * s)
+        ang = -max_swing_deg + 2.0 * max_swing_deg * e
+        lift = -max_lift_px * math.sin(math.pi * s)
+        knee = -max_knee_deg * math.sin(math.pi * s)
+        return (ang, lift, knee)
+
+    def _paint_rig_surface(self, cr: cairo.Context, surf: cairo.ImageSurface) -> None:
+        pat = cairo.SurfacePattern(surf)
+        pat.set_filter(cairo.FILTER_GOOD)
+        cr.set_source(pat)
+        cr.paint()
+
+    def _draw_photo_rig_walk(
+        self,
+        cr: cairo.Context,
+        pet: PetState,
+        facing: float,
+    ) -> None:
+        """Render the articulated photorealistic elephant rig for walking & living idle."""
+        assert self._rig_meta is not None
+        img_w, img_h = self._rig_meta["canvas"]
+        pivots = self._rig_meta["pivots"]
+
+        target_h, garland_nx, sole_ratio = PHOTO_POSE_METRICS["stand"]
+        target_w = target_h * (img_w / img_h)
+        sc_x = target_w / img_w
+        sc_y = target_h / img_h
+        draw_x = PHOTO_GARLAND_ANCHOR_X - garland_nx * target_w
+        draw_y = -target_h * sole_ratio
+
+        phi = pet.leg_phase
+        # Smooth walk blend: 0.0 = calm living stand, 1.0 = full lateral-sequence stride
+        wb = max(0.0, min(1.0, pet.walk_blend if pet.state == STATE_WALK or pet.walk_blend > 0.015 else 0.0))
+        if pet.state == STATE_WALK and wb < 0.05:
+            wb = 1.0  # Direct headless renders that set pet.state = STATE_WALK without ticking
+
+        # Living body motion: heave when walking, soft slow ribcage breath when standing
+        breath = math.sin(pet.frame * 0.052) * 3.8
+        stretch_k = math.sin((pet.wake_stretch_ticks / 32.0) * math.pi) if pet.wake_stretch_ticks > 0 else 0.0
+        body_dy = (
+            wb * (-4.2 * abs(math.sin(phi * 2.0)))
+            + (1.0 - wb) * (-breath * 0.5)
+            - stretch_k * 10.0
+        )
+        hover_lean = math.radians(pet.hover_x * 1.1) if (pet.pointer_hovering and wb < 0.2) else 0.0
+        body_rot = wb * math.radians(0.50 * math.sin(phi * 2.0 + 0.4)) + hover_lean + math.radians(stretch_k * -2.2)
+        tail_rot = (
+            math.radians((4.2 * wb + 2.4 * (1.0 - wb)) * math.sin(phi * wb + pet.frame * 0.045 * (1.0 - wb) + 0.8))
+        )
+        # Subtle living trunk sway (gentle pendulum synced with stride or calm breathing)
+        trunk_rot = math.radians(
+            wb * 3.0 * math.sin(phi + 0.5) + (1.0 - wb) * 2.3 * math.sin(pet.frame * 0.038)
+        )
+        use_live_trunk = "body_idle" in self._rig_surfaces and "trunk" in self._rig_surfaces and "trunk" in pivots
+
+        leg_specs = (
+            ("fr", 1.5 * math.pi, 11.0, 22.0, 17.5),
+            ("br", 1.0 * math.pi, 10.5, 19.0, 13.5),
+            ("fl", 0.5 * math.pi, 11.0, 22.0, 17.5),
+            ("bl", 0.0 * math.pi, 10.5, 19.0, 13.5),
+        )
+        kin: dict[str, tuple[float, float, float]] = {}
+        for name, offset, swing_d, lift_px, knee_d in leg_specs:
+            if wb <= 0.001:
+                kin[name] = (0.0, 0.0, 0.0)
+            else:
+                a, l, k = self._elephant_leg_kinematics(phi, offset, swing_d, lift_px, knee_d)
+                kin[name] = (a * wb, l * wb, k * wb)
+
+        def draw_foot_shadow(name: str) -> None:
+            info = pivots[name]
+            px, py = info["pivot"]
+            sole_y = info["sole_y"]
+            ang_d, lift, _ = kin[name]
+            rad = math.radians(ang_d)
+            l_len = sole_y - py
+            fx = px - l_len * math.sin(rad)
+            # Lift fades and shrinks the foot's contact shadow smoothly
+            lift_frac = max(0.0, min(1.0, -lift / 24.0))
+            r_x = (42.0 if name in ("fl", "fr") else 38.0) * (1.0 - lift_frac * 0.32)
+            alpha = (0.28 if name in ("fl", "bl") else 0.20) * (1.0 - lift_frac * 0.58)
+            cr.save()
+            cr.translate(fx, sole_y + 2.0)
+            cr.scale(1.0, 0.24)
+            grad = cairo.RadialGradient(0, 0, 2, 0, 0, r_x)
+            grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, alpha)
+            grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0)
+            cr.set_source(grad)
+            cr.new_path()
+            cr.arc(0, 0, r_x, 0, 2 * math.pi)
+            cr.fill()
+            cr.restore()
+
+        def draw_leg(name: str) -> None:
+            info = pivots[name]
+            px, py = info["pivot"]
+            kx, ky = info["knee"]
+            sole_y = info["sole_y"]
+            ang_d, lift, knee_ang_d = kin[name]
+            rad = math.radians(ang_d)
+            l_hip_sole = sole_y - py
+            stance_comp = l_hip_sole * (1.0 - math.cos(rad)) if lift == 0.0 else 0.0
+            leg_dy = lift + stance_comp + (body_dy * (0.30 if lift == 0.0 else 0.80) if wb > 0.01 else 0.0)
+
+            cr.save()
+            cr.translate(0.0, leg_dy)
+            if abs(knee_ang_d) > 0.2:
+                vx, vy = kx - px, ky - py
+                rkx = px + vx * math.cos(rad) - vy * math.sin(rad)
+                rky = py + vx * math.sin(rad) + vy * math.cos(rad)
+                cr.save()
+                cr.translate(rkx, rky)
+                cr.rotate(math.radians(ang_d + knee_ang_d))
+                cr.translate(-kx, -ky)
+                self._paint_rig_surface(cr, self._rig_surfaces[f"{name}_lower"])
+                cr.restore()
+
+                cr.save()
+                cr.translate(px, py)
+                cr.rotate(rad)
+                cr.translate(-px, -py)
+                self._paint_rig_surface(cr, self._rig_surfaces[f"{name}_upper"])
+                cr.restore()
+            else:
+                cr.translate(px, py)
+                cr.rotate(rad)
+                cr.translate(-px, -py)
+                self._paint_rig_surface(cr, self._rig_surfaces[f"{name}_full"])
+            cr.restore()
+
+        def paint_all_layers() -> None:
+            cr.save()
+            cr.translate(draw_x, draw_y)
+            cr.scale(sc_x, sc_y)
+
+            if wb > 0.05:
+                for leg_name in ("fr", "br", "fl", "bl"):
+                    draw_foot_shadow(leg_name)
+
+            # Rear / far-side legs
+            draw_leg("fr")
+            draw_leg("br")
+
+            # Tail behind rump
+            tx, ty = pivots["tail"]["pivot"]
+            cr.save()
+            cr.translate(0.0, body_dy)
+            cr.translate(tx, ty)
+            cr.rotate(tail_rot)
+            cr.translate(-tx, -ty)
+            self._paint_rig_surface(cr, self._rig_surfaces["tail"])
+            cr.restore()
+
+            # Solid photorealistic body, head, ear, garland, Tilakam & markings + live trunk sway
+            cr.save()
+            cr.translate(0.0, body_dy)
+            cr.translate(320.0, 260.0)
+            cr.rotate(body_rot)
+            cr.translate(-320.0, -260.0)
+            if use_live_trunk:
+                self._paint_rig_surface(cr, self._rig_surfaces["body_idle"])
+                tr_x, tr_y = pivots["trunk"]["pivot"]
+                cr.save()
+                cr.translate(tr_x, tr_y)
+                cr.rotate(trunk_rot)
+                cr.translate(-tr_x, -tr_y)
+                self._paint_rig_surface(cr, self._rig_surfaces["trunk"])
+                cr.restore()
+            else:
+                self._paint_rig_surface(cr, self._rig_surfaces["body"])
+            if (pet.blink or pet.eyelid_close >= 0.45) and "eye_blink" in self._rig_surfaces:
+                self._paint_rig_surface(cr, self._rig_surfaces["eye_blink"])
+            cr.restore()
+
+            # Foreground legs with feathered hip/shoulder caps
+            draw_leg("fl")
+            draw_leg("bl")
+            cr.restore()
+
+        photo_flip = -facing
+        cr.save()
+        cr.translate(0.0, 46.0)
+        cr.scale(photo_flip, 1.0)
+
+        paint_all_layers()
+
+        # Subtle time-of-day ambient tint matching static sprites
+        tint: tuple[float, float, float, float] | None = None
+        if pet.time_period == TIME_MORNING:
+            tint = (1.0, 0.90, 0.65, 0.05)
+        elif pet.time_period == TIME_EVENING:
+            tint = (1.0, 0.68, 0.36, 0.08)
+        elif pet.time_period == TIME_NIGHT:
+            tint = (0.14, 0.20, 0.42, 0.13)
+        if tint is not None:
+            cr.push_group()
+            paint_all_layers()
+            cr.set_operator(cairo.OPERATOR_ATOP)
+            cr.set_source_rgba(*tint)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            cr.pop_group_to_source()
+            cr.paint()
+        cr.restore()
 
     def _get_photo_sprite(self, pose: str) -> cairo.ImageSurface | None:
         if pose in self._photo_cache:
@@ -207,16 +495,73 @@ class ElephantRenderer:
         return surf
 
     def _pick_photo_sprite(self, pet: PetState) -> tuple[cairo.ImageSurface, str]:
-        """Choose best available photo pose sprite, gracefully falling back to stand."""
+        """Choose the most lifelike photo pose for the current angle, state, action, & idle phase."""
         candidates: list[str] = []
+        ang = getattr(pet, "facing_angle", 1.0)
+        has_front = self._get_photo_sprite("front") is not None
+        has_quarter = self._get_photo_sprite("quarter") is not None
+
         if pet.state == STATE_SLEEP:
             candidates.append("sleep")
-        elif pet.state == STATE_SIT:
-            candidates.append("sit")
-        elif pet.state == STATE_WALK:
-            candidates.append("walk1" if math.sin(pet.leg_phase) >= 0 else "walk2")
-        elif pet.action in ("dance", "trumpet", "bubbles") or pet.reaction in ("head_tickled", "surprise"):
+        elif pet.action == "eat":
+            progress = max(
+                0.0,
+                min(1.0, (FOOD_VISIBLE_TICKS - pet.food_ticks_left) / max(1, FOOD_VISIBLE_TICKS)),
+            )
+            candidates.extend(["play", "eat", "happy"] if progress < 0.30 else ["eat", "happy", "stand"])
+        elif pet.action == "toy":
+            candidates.extend(["happy", "play"] if pet.toy_bump_ticks > 4 else ["play", "stand"])
+        elif pet.action == "dance":
+            beat = (pet.frame // 10) % 4
+            if beat in (0, 2):
+                candidates.append("happy")
+            elif beat == 1:
+                candidates.append("play")
+            else:
+                candidates.append("stand")
+        elif pet.action in ("spray", "bubbles", "trumpet", "wave", "flap"):
             candidates.append("happy")
+        elif pet.action == "yawn":
+            candidates.extend(["front_blink", "blink", "stand"] if has_front else ["blink", "stand"])
+        elif pet.reaction in ("happy", "head_tickled", "surprise", "body_tickled"):
+            if has_front and ang < 0.45:
+                candidates.extend(["front_happy", "happy"])
+            else:
+                candidates.append("happy")
+        elif pet.reaction in ("trunk_tickled", "foot_tapped", "tail_tickled", "ear_tickled"):
+            candidates.extend(["play", "happy"])
+        elif pet.state == STATE_SIT:
+            if has_front and ang < 0.45:
+                candidates.extend(["front_sit", "sit"])
+            else:
+                candidates.append("sit")
+        elif pet.state == STATE_WALK:
+            if has_quarter and ang < 0.68:
+                candidates.extend(["quarter", "stand"])
+            else:
+                candidates.append("stand")
+        elif pet.state == STATE_STAND:
+            if has_quarter and 0.30 <= ang < 0.72:
+                candidates.extend(["quarter", "front", "stand"])
+            elif has_front and ang < 0.30:
+                if pet.blink or pet.eyelid_close >= 0.45:
+                    candidates.extend(["front_blink", "front", "blink"])
+                elif pet.idle_reaction_ticks > 0 and pet.idle_reaction_type == "trunk":
+                    candidates.extend(["front_happy", "front"])
+                elif pet.music_bobbing:
+                    candidates.extend(["front_happy" if (pet.frame // 18) % 2 == 0 else "front", "front"])
+                else:
+                    candidates.append("front")
+            else:
+                if pet.blink or pet.eyelid_close >= 0.45:
+                    candidates.append("blink")
+                elif pet.idle_reaction_ticks > 0:
+                    if pet.idle_reaction_type == "trunk":
+                        candidates.append("happy")
+                    elif pet.idle_reaction_type in ("ear", "tail"):
+                        candidates.append("play")
+                elif pet.music_bobbing:
+                    candidates.append("happy" if (pet.frame // 18) % 2 == 0 else "stand")
         candidates.append("stand")
 
         for pose in candidates:
@@ -232,82 +577,124 @@ class ElephantRenderer:
         facing: float,
         scale: float,
     ) -> None:
-        """Render the photorealistic baby elephant sprite with living procedural motion."""
+        """Render the photorealistic baby elephant sprite with real multi-pose living motion."""
+        has_front = self._get_photo_sprite("front") is not None
+        ang = getattr(pet, "facing_angle", 1.0)
+        use_rig_idle = (
+            (not has_front or ang >= 0.72)
+            and pet.state == STATE_STAND
+            and pet.action is None
+            and pet.reaction is None
+            and pet.idle_reaction_ticks <= 0
+            and not pet.music_bobbing
+        )
+        if (pet.state == STATE_WALK and (not self._get_photo_sprite("quarter") or ang >= 0.68) or use_rig_idle) and self._ensure_photo_rig():
+            self._draw_photo_rig_walk(cr, pet, facing)
+            return
+
         surf, pose = self._pick_photo_sprite(pet)
         img_w = max(1, surf.get_width())
         img_h = max(1, surf.get_height())
 
-        # Target visual size aligned with pet geometry feet line (feet_anchor_y = 46 * scale)
-        target_h = 80.0
+        target_h, garland_nx, sole_ratio = PHOTO_POSE_METRICS.get(
+            pose, (80.0, 0.326, 525.0 / 537.0)
+        )
         target_w = target_h * (img_w / img_h)
-        # Keep slight transparent pad beneath soles aligned accurately onto ground shadow
-        sole_ratio = 525.0 / 537.0
 
         sx = 1.0
         sy = 1.0
         rot_deg = 0.0
         lift_y = 0.0
+        shift_x = 0.0
         tint_rgba: tuple[float, float, float, float] | None = None
 
         if pet.state == STATE_SLEEP:
-            breath = math.sin(pet.frame * SLEEP_BREATH_SPEED * 0.75) * 0.022
+            breath = math.sin(pet.frame * SLEEP_BREATH_SPEED * 0.72) * 0.019
             if pose == "sleep":
-                sx = 1.0 + breath * 0.6
+                sx = 1.0 + breath * 0.45
                 sy = 1.0 - breath
             else:
                 sx = 1.10 + breath * 0.6
                 sy = 0.80 - breath
                 rot_deg = -2.8
                 lift_y = 2.0
-            tint_rgba = (0.12, 0.14, 0.28, 0.22)
+                tint_rgba = (0.12, 0.14, 0.28, 0.18)
         elif pet.state == STATE_SIT:
-            breath = math.sin(pet.frame * 0.055) * 0.012
+            breath = math.sin(pet.frame * 0.05) * 0.010
             if pose == "sit":
-                sx = 1.0 - breath * 0.5
+                sx = 1.0 - breath * 0.35
                 sy = 1.0 + breath
             else:
                 sx = 1.07 - breath * 0.5
                 sy = 0.88 + breath
                 lift_y = 1.5
         elif pet.state == STATE_WALK:
-            stride = math.sin(pet.leg_phase)
             bounce = abs(math.sin(pet.leg_phase))
-            if pose in ("walk1", "walk2"):
-                lift_y = -bounce * 1.4
-                rot_deg = stride * 1.4
+            if pose in ("walk1", "walk2", "walk3", "walk4"):
+                # Subtle natural footstep cadence synced with the real 4-frame leg gait
+                lift_y = -bounce * 1.15
+                rot_deg = math.sin(pet.leg_phase) * 0.85
+                sx = 1.0 + (1.0 - bounce) * 0.010
+                sy = 1.0 - (1.0 - bounce) * 0.008
             else:
-                lift_y = -bounce * 2.5
-                rot_deg = stride * 2.8
-                sx = 1.0 + (1.0 - bounce) * 0.028
-                sy = 1.0 - (1.0 - bounce) * 0.022
+                lift_y = -bounce * 2.2
+                rot_deg = math.sin(pet.leg_phase) * 2.4
         else:
-            breath = math.sin(pet.frame * 0.055) * 0.016
-            sx = 1.0 - breath * 0.55
+            breath = math.sin(pet.frame * 0.052) * 0.012
+            sx = 1.0 - breath * 0.4
             sy = 1.0 + breath
 
+        # Expressive action micro-motion (gentle — real poses carry the silhouette!)
         if pet.action == "dance":
-            rot_deg += math.sin(pet.frame * 0.28) * 5.2
-            lift_y -= abs(math.sin(pet.frame * 0.28)) * 2.8
+            rot_deg += math.sin(pet.frame * 0.28) * 2.6
+            lift_y -= abs(math.sin(pet.frame * 0.28)) * 2.4
+        elif pet.action == "eat":
+            chew = abs(math.sin(pet.frame * 0.42))
+            sy *= 1.0 + chew * 0.024
+            sx *= 1.0 - chew * 0.014
         elif pet.action == "yawn":
-            sy *= 1.045
-            sx *= 0.975
-            rot_deg += 2.2
+            stretch = math.sin(min(1.0, (95 - pet.action_ticks_left) / 26.0) * math.pi * 0.5)
+            sy *= 1.0 + 0.036 * stretch
+            sx *= 1.0 - 0.018 * stretch
+        elif pet.action == "toy" and pet.toy_bump_ticks > 0:
+            lunge = math.sin((pet.toy_bump_ticks / 14.0) * math.pi)
+            shift_x = 3.2 * lunge
+            lift_y -= 1.8 * lunge
+        elif pet.music_bobbing and pet.action is None and pet.state in (STATE_STAND, STATE_SIT):
+            bob_beat = abs(math.sin(pet.frame * 0.24))
+            sy *= 1.0 - bob_beat * 0.018
+            sx *= 1.0 + bob_beat * 0.012
+            lift_y -= bob_beat * 1.1
         elif pet.reaction == "head_tickled":
-            rot_deg += math.sin(pet.frame * 0.48) * 3.8
+            rot_deg += math.sin(pet.frame * 0.45) * 2.2
         elif pet.reaction == "surprise":
-            lift_y -= 4.0 * max(0.0, math.sin(pet.frame * 0.5))
-            sy *= 1.05
-            sx *= 0.96
+            lift_y -= 3.8 * max(0.0, math.sin(pet.frame * 0.5))
+            sy *= 1.04
+            sx *= 0.97
 
-        # Photo faces LEFT naturally (direction < 0 -> unflipped; direction >= 0 -> mirrored)
-        photo_flip = -facing
+        # Photo faces LEFT naturally (direction < 0 -> unflipped; direction >= 0 -> mirrored).
+        # Centered front/back poses stay unmirrored with subtle 2.5D cursor parallax lean!
+        is_centered_pose = pose in ("front", "front_blink", "front_happy", "front_sit", "back")
+        if is_centered_pose:
+            photo_flip = 1.0
+            if pet.pointer_hovering and not pet.dragging:
+                shift_x -= pet.hover_x * 2.2
+                rot_deg += pet.hover_x * 1.4
+        else:
+            photo_flip = -facing
 
         cr.save()
         cr.translate(0.0, 46.0 + lift_y)
         cr.rotate(math.radians(rot_deg))
         cr.scale(photo_flip * sx, sy)
-        # Draw sprite centered horizontally with soles anchored at y = 0
-        draw_x = -target_w * 0.5
+
+        # Anchor centered poses symmetrically at x=0; quarter halfway; side by garland center!
+        if is_centered_pose:
+            draw_x = -target_w * 0.5 - shift_x
+        elif pose == "quarter":
+            draw_x = (PHOTO_GARLAND_ANCHOR_X * 0.5) - garland_nx * target_w - shift_x
+        else:
+            draw_x = PHOTO_GARLAND_ANCHOR_X - garland_nx * target_w - shift_x
         draw_y = -target_h * sole_ratio
         sc_x = target_w / img_w
         sc_y = target_h / img_h
@@ -334,18 +721,25 @@ class ElephantRenderer:
         else:
             _paint_sprite()
 
-        # Subtle warm sunlight / cozy evening tint across sprite alpha
-        if pet.time_period == TIME_EVENING:
+        # Subtle warm sunlight / cozy evening / gentle night ambient tint across sprite alpha
+        if pet.time_period == TIME_MORNING:
+            cr.save()
+            cr.set_operator(cairo.OPERATOR_ATOP)
+            cr.set_source_rgba(1.0, 0.90, 0.65, 0.05)
+            cr.rectangle(draw_x - 2, draw_y - 2, target_w + 4, target_h + 4)
+            cr.fill()
+            cr.restore()
+        elif pet.time_period == TIME_EVENING:
             cr.save()
             cr.set_operator(cairo.OPERATOR_ATOP)
             cr.set_source_rgba(1.0, 0.68, 0.36, 0.08)
             cr.rectangle(draw_x - 2, draw_y - 2, target_w + 4, target_h + 4)
             cr.fill()
             cr.restore()
-        elif pet.time_period == TIME_NIGHT and pet.state != STATE_SLEEP:
+        elif pet.time_period == TIME_NIGHT:
             cr.save()
             cr.set_operator(cairo.OPERATOR_ATOP)
-            cr.set_source_rgba(0.14, 0.20, 0.42, 0.14)
+            cr.set_source_rgba(0.14, 0.20, 0.42, 0.13)
             cr.rectangle(draw_x - 2, draw_y - 2, target_w + 4, target_h + 4)
             cr.fill()
             cr.restore()
@@ -440,6 +834,19 @@ class ElephantRenderer:
 
         if pet.config.water_count_today >= pet.config.daily_water_goal:
             self._draw_goal_aura(cr, base_x, base_y + 10.0 * scale, scale, pet.frame)
+        elif pet.config.pet_style == "photo" and pet.focus.is_focusing:
+            # Calm warm breathing Focus halo behind the real elephant
+            pulse = 0.65 + 0.35 * math.sin(pet.frame * 0.055)
+            cr.save()
+            fgrad = cairo.RadialGradient(base_x, base_y + 8.0 * scale, 12.0 * scale, base_x, base_y + 8.0 * scale, 56.0 * scale)
+            fgrad.add_color_stop_rgba(0.0, 0.38, 0.72, 1.0, 0.16 * pulse)
+            fgrad.add_color_stop_rgba(0.6, 0.30, 0.62, 0.96, 0.06 * pulse)
+            fgrad.add_color_stop_rgba(1.0, 0.30, 0.62, 0.96, 0.0)
+            cr.set_source(fgrad)
+            cr.new_path()
+            cr.arc(base_x, base_y + 8.0 * scale, 56.0 * scale, 0, 2 * math.pi)
+            cr.fill()
+            cr.restore()
 
         # Ground contact shadow
         jump_lift = max(0.0, -bob / max(scale, 0.1))
@@ -453,10 +860,30 @@ class ElephantRenderer:
             pet.config.pet_style == "photo"
             and self._get_photo_sprite("stand") is not None
         )
-        shadow_radius = (42.0 if use_photo else 36.0) * scale * shadow_scale
+        front_active = (
+            use_photo
+            and self._get_photo_sprite("front") is not None
+            and getattr(pet, "facing_angle", 1.0) < 0.30
+            and pet.state in (STATE_STAND, STATE_SIT)
+            and pet.action is None
+            and pet.reaction is None
+        )
+        shadow_radius = (
+            (
+                28.0 if front_active
+                else (48.0 if pet.state == STATE_SLEEP else (45.0 if pet.action == "toy" else 41.0))
+            )
+            if use_photo
+            else 36.0
+        ) * scale * shadow_scale
+        shadow_x_shift = (
+            math.sin(pet.leg_phase) * 1.6 * scale
+            if (use_photo and pet.state == STATE_WALK)
+            else dance_sway * 0.5
+        )
 
         cr.save()
-        cr.translate(base_x + dance_sway * 0.5, base_y + 47.0 * scale)
+        cr.translate(base_x + shadow_x_shift, base_y + 47.0 * scale)
         cr.scale(1.0, 0.24)
         grad = cairo.RadialGradient(0, 0, 2, 0, 0, shadow_radius)
         grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, shadow_alpha)
@@ -567,8 +994,9 @@ class ElephantRenderer:
         self._draw_hearts(cr, pet)
         self._draw_sparkles(cr, pet)
         self._draw_confetti(cr, pet)
+        self._draw_petals(cr, pet)
         if pet.hovered_part and pet.hover_alpha > 0.05 and not pet.dragging:
-            self._draw_hover_glow(cr, pet.hovered_part, pet.hover_alpha)
+            self._draw_hover_glow(cr, pet.hovered_part, pet.hover_alpha, is_photo=use_photo)
         cr.restore()
 
         # Crisp unmirrored window-space overlays (priority order)
@@ -595,7 +1023,8 @@ class ElephantRenderer:
             self.last_focus_pill_rect = self._draw_focus_pill(cr, pet)
 
         if (
-            pet.action in GESTURE_ICONS
+            not use_photo
+            and pet.action in GESTURE_ICONS
             and not pet.reminders.prompt_active
             and not pet.focus.active
             and self.last_quick_bar_layout is None
@@ -1470,8 +1899,13 @@ class ElephantRenderer:
         cr.save()
         if pet.facing_scale < 0:
             cr.scale(-1.0, 1.0)
-        mx = -30.0 if pet.facing_scale < 0 else 30.0
-        my = -42.0
+        if pet.config.pet_style == "photo":
+            # Float glowing crescent moon softly over the sleeping back, away from head Zzzs
+            mx = 22.0 if pet.facing_scale < 0 else -22.0
+            my = -34.0
+        else:
+            mx = -30.0 if pet.facing_scale < 0 else 30.0
+            my = -42.0
         cr.push_group()
         cr.set_source_rgba(1.0, 0.93, 0.58, 0.88)
         cr.new_path()
@@ -1498,7 +1932,19 @@ class ElephantRenderer:
         if pet.action != "eat" or not pet.food_type:
             return
         progress = max(0.0, min(1.0, (FOOD_VISIBLE_TICKS - pet.food_ticks_left) / max(1, FOOD_VISIBLE_TICKS)))
-        if progress < 0.35:
+        if pet.config.pet_style == "photo":
+            # Reach from outstretched trunk tip (+56, +19) up straight into happy open smiling mouth (+30.5, -8.1)
+            if progress < 0.30:
+                t = progress / 0.30
+                fx = 56.0 - t * 2.0
+                fy = 19.0 - FOOD_BOUNCE_AMOUNT * math.sin(t * math.pi)
+                food_scale = 1.05
+            else:
+                t = (progress - 0.30) / 0.70
+                fx = 54.0 - t * 23.5
+                fy = 18.0 - t * 26.0 - math.sin(t * math.pi) * 6.0
+                food_scale = max(0.24, 1.05 - t * 0.80)
+        elif progress < 0.35:
             t = progress / 0.35
             fx = 48.0
             fy = 20.0 - FOOD_BOUNCE_AMOUNT * math.sin(t * math.pi)
@@ -1670,15 +2116,16 @@ class ElephantRenderer:
         if pet.facing_scale < 0:
             cr.scale(-1.0, 1.0)
         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        is_photo = pet.config.pet_style == "photo"
         for idx in range(3):
             phase = (pet.frame + idx * 28) % 84
             t = phase / 84.0
             alpha = (1.0 - t) * 0.90
             size = 6.5 + t * 5.0
-            zx = 20.0 + idx * 4.0 + math.sin(t * 4.0 + idx) * 2.2
+            zx = (28.0 if is_photo else 20.0) + idx * 4.0 + math.sin(t * 4.0 + idx) * 2.2
             if pet.facing_scale < 0:
                 zx = -zx
-            zy = -30.0 - t * 22.0
+            zy = (-18.0 if is_photo else -30.0) - t * 22.0
             cr.set_font_size(size)
             cr.set_source_rgba(0.25, 0.35, 0.55, alpha * 0.65)
             cr.new_path()
@@ -1735,6 +2182,26 @@ class ElephantRenderer:
             cr.rotate(float(c["angle"]))
             cr.set_source_rgba(col[0], col[1], col[2], alpha)
             cr.rectangle(-2.2, -1.1, 4.4, 2.2)
+            cr.fill()
+            cr.restore()
+
+    def _draw_petals(self, cr: cairo.Context, pet: PetState) -> None:
+        """Render drifting marigold-orange and jasmine-white temple petals."""
+        for p in pet.petals:
+            life = float(p["life"])
+            alpha = max(0.0, min(1.0, life / 30.0)) * 0.92
+            col = p["color"]
+            assert isinstance(col, tuple)
+            sz = float(p["size"])
+            cr.save()
+            cr.translate(float(p["x"]), float(p["y"]))
+            cr.rotate(float(p["angle"]))
+            cr.set_source_rgba(col[0], col[1], col[2], alpha)
+            cr.new_path()
+            cr.move_to(0.0, -sz)
+            cr.curve_to(sz * 0.85, -sz * 0.25, sz * 0.65, sz * 0.9, 0.0, sz)
+            cr.curve_to(-sz * 0.65, sz * 0.9, -sz * 0.85, -sz * 0.25, 0.0, -sz)
+            cr.close_path()
             cr.fill()
             cr.restore()
 
@@ -2037,15 +2504,27 @@ class ElephantRenderer:
     # ------------------------------------------------------------------
     # v5.0 UI/UX overlays (hover glow, quick bar, status card, undo, tour)
     # ------------------------------------------------------------------
-    def _draw_hover_glow(self, cr: cairo.Context, part: str, alpha: float) -> None:
-        spots = {
-            "head": (18.0, -10.0, 21.0),
-            "ear": (-8.0, -10.0, 22.0),
-            "trunk": (36.0, 12.0, 15.0),
-            "body": (-4.0, 21.0, 28.0),
-            "tail": (-36.0, 24.0, 13.0),
-            "foot": (2.0, 42.0, 18.0),
-        }
+    def _draw_hover_glow(
+        self, cr: cairo.Context, part: str, alpha: float, is_photo: bool = False
+    ) -> None:
+        if is_photo:
+            spots = {
+                "head": (25.0, -10.0, 20.0),
+                "ear": (6.0, -8.0, 18.0),
+                "trunk": (40.0, 16.0, 16.0),
+                "body": (-14.0, 8.0, 28.0),
+                "tail": (-44.0, 18.0, 13.0),
+                "foot": (-8.0, 41.0, 22.0),
+            }
+        else:
+            spots = {
+                "head": (18.0, -10.0, 21.0),
+                "ear": (-8.0, -10.0, 22.0),
+                "trunk": (36.0, 12.0, 15.0),
+                "body": (-4.0, 21.0, 28.0),
+                "tail": (-36.0, 24.0, 13.0),
+                "foot": (2.0, 42.0, 18.0),
+            }
         spot = spots.get(part)
         if spot is None:
             return

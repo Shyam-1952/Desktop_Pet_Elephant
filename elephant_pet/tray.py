@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from typing import Callable, Optional
 
 import gi
+
+from .constants import ASSET_DIR
 
 _INDICATOR_MOD = None
 for _ns in ("AyatanaAppIndicator3", "AppIndicator3"):
@@ -46,6 +49,12 @@ class TrayIndicator:
                 "face-smile",
                 _INDICATOR_MOD.IndicatorCategory.APPLICATION_STATUS,
             )
+            icon_path = os.path.join(ASSET_DIR, "tray_icon.png")
+            if os.path.isfile(icon_path):
+                try:
+                    ind.set_icon_full(icon_path, "Desktop Elephant")
+                except Exception:
+                    pass
             ind.set_status(_INDICATOR_MOD.IndicatorStatus.ACTIVE)
 
             menu = Gtk.Menu()

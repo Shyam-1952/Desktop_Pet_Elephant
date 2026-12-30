@@ -1,22 +1,20 @@
-# Desktop Baby Elephant for Ubuntu (v5.0)
+# Desktop Baby Elephant for Ubuntu (v6.1)
 
-A modular, sculpted-2D desktop baby elephant companion built with Python, GTK3, and Cairo — zero sprites, zero GPU pipeline, zero focus stealing.
+A modular desktop baby elephant companion built with Python, GTK3, and Cairo — featuring a **photorealistic Indian temple elephant** with an articulated 4-leg biomechanical rig (default) plus a **Cute Chibi Vector** mode with themes & outfits. Zero GPU pipeline, zero focus stealing.
 
 ## Highlights
 
-- **Non-intrusive windowing:** Runs as an X11 override-redirect (`Gtk.WindowType.POPUP`) window so GNOME/Mutter excludes it from `_NET_CLIENT_LIST_STACKING` and focus-stealing prevention. Single-instance lock (`fcntl.flock`) prevents duplicates; optional `GtkLayerShell` activates on Wayland when installed.
-- **v5.0 UI/UX craft:**
-  - **Floating quick-action bar** on hover (**Feed · Fetch · Water · Focus · Sleep · Settings**) + compact **status micro-pill** (`Lv. X · cups · streak`).
-  - **Subtle body-part hover glow** and **native cursor feedback** (pointer on buttons, grab/grabbing on pet).
-  - **Live animated preview** & **color-swatch theme picker** inside a modern GTK CSS–styled Preferences window.
-  - **Smooth fades** for `F9` hide/show, hover bar, and bubbles.
-  - **Opacity slider** (`40%`–`100%`) + one-click **Ghost Mode** (`F6`: 45% translucent + full click-through).
-  - **Dock bottom margin** (default `52px`, sits cleanly above the Ubuntu dock) + **magnetic edge snapping** when dragged.
-  - **4-second Undo toast** after logging water, **`−` / `+` buttons**, and **interactive 7-day chart** (hover tooltip + click `+1` / Shift+click `−1`).
-  - **First-run 3-step tips tour** (replayable from Preferences).
-- **Themes, outfits, XP & seasons:** 5 palettes (**Classic Gray**, **Pastel Pink**, **Sky Blue**, **Mint Fresh**, **Honey Gold**); XP levels `1`–`10` unlocking **Cozy Scarf**, **Sprout Leaf**, **Royal Crown**, and **Wizard Hat**; **Auto** mode adds **nightcap + moon & stars** at night, reading **glasses** during Focus, **Santa** (Dec), and **Witch** (Oct) hats.
-- **Playful physics & 17 bundled sounds:** **Cross-Screen Fetch!**, **Follow Mouse**, **Dance!**, **Yawn & Stretch**, **Blow Bubbles**, **Toss Ball/Peanut**, chewing animations, confetti bursts, and 17 `.wav` sound effects (`eat`, `bubbles`, `yawn`, `focus_done`, `dance` + original 12).
-- **Desktop awareness & wellness:** Auto-sleep on idle (`Mutter IdleMonitor` / `xprintidle`), music vibe bob (`playerctl` / MPRIS), **Focus / Pomodoro timer**, inline water & break reminders with custom messages, **quiet hours**, **weekly summary**, **CSV export**, **multi-monitor**, **autostart**, and optional **tray icon** (`gir1.2-ayatanaappindicator3-0.1`).
+- **Photorealistic Baby Elephant Mode (default):**
+  - Articulated **pure-Cairo 4-leg rig** (`assets/rig/`) with real **lateral-sequence elephant gait** (`BL → FL → BR → FR`), **2-segment knee/ankle bends**, ground-locked stride speed, **smooth start/stop walk easing**, **per-foot moving contact shadows**, live **trunk sway**, **tail swish**, and **pixel-matched blinking** both standing and mid-step.
+  - Dedicated photorealistic poses for **sitting**, **peacefully sleeping** (with `Zzz` + night crescent moon & stars), **happy trunk-raised** (`spray`, `bubbles`, `trumpet`, `wave`, `dance`), and **playful toy-nudge** (`toy`, `fetch`, reaching for food).
+  - Footfall-synced soft **brass *gajjelu* ankle-bell chime** (`sounds/gajjelu_step.wav`) + dust puffs, landing bounce on drag drop, and warm breathing **Focus Mode** halo.
+- **Cute Chibi Vector Mode:**
+  - 5 color themes (**Classic Gray**, **Pastel Pink**, **Sky Blue**, **Mint Fresh**, **Honey Gold**), Sri Venkateswara Swamy tilakam & temple markings, anklet bells & marigold garland, XP-unlocked outfits (**Cozy Scarf**, **Sprout Leaf**), **Flower Crown**, **Sunglasses**, **Ribbon Bow**, and reading glasses during Focus.
+- **Non-intrusive windowing:** X11 override-redirect (`Gtk.WindowType.POPUP`) so GNOME/Mutter skips taskbar/focus stealing; single-instance lock (`fcntl.flock`); optional `GtkLayerShell` on Wayland; custom elephant **system tray icon** (`gir1.2-ayatanaappindicator3-0.1`).
+- **UI/UX craft:**
+  - Context-aware GTK CSS–styled **Preferences** dialog with live animated preview, theme swatch cards, size presets (`S/M/L/XL`), opacity slider (`40%`–`100%`), **Ghost Mode** (`F6`), dock bottom margin (default `52px`), magnetic edge snapping, optional hover quick-action bar, **4-second Undo toast**, interactive **7-day hydration chart** (click `+1` / Shift+click `−1`), CSV export, and 3-step tips tour.
+- **Playful physics & 18 bundled sounds:** **Cross-Screen Fetch!**, **Follow Mouse**, **Dance!**, **Yawn & Stretch**, **Blow Bubbles**, **Toss Ball/Peanut** (click the ball to bounce it!), chewing animations, confetti bursts, and 18 `.wav` sound effects.
+- **Desktop awareness & wellness:** Auto-sleep on idle (`Mutter IdleMonitor` / `xprintidle`), music vibe bob (`playerctl` / MPRIS), **Focus / Pomodoro timer**, inline water & break reminders with custom messages, **quiet hours**, **weekly summary**, **multi-monitor**, and **autostart**.
 
 ## Hotkeys (customizable in Preferences)
 
