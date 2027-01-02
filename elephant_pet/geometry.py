@@ -17,7 +17,7 @@ from .constants import (
 
 # All local coordinates are defined for an unscaled elephant facing RIGHT (direction >= 0).
 BASE_WIN_W = 140.0
-BASE_WIN_H = 128.0
+BASE_WIN_H = 168.0
 BASE_ORIGIN_X = 70.0
 BASE_ORIGIN_Y = 70.0
 
@@ -175,19 +175,39 @@ class PetGeometry:
         edge_margin: int = 0,
         bottom_margin: int = 0,
         threshold: float = 18.0,
+        force_nearest: bool = False,
     ) -> tuple[float, float]:
-        """Magnetically snap pet near screen edges / dock line when dropped."""
+        """Snap pet to screen edges / dock line (optionally always docking to nearest edge)."""
         min_x = screen_x + edge_margin - (self.origin_x + LOCAL_LEFT * self.scale)
         max_x = screen_x + screen_w - (self.origin_x + LOCAL_RIGHT * self.scale) - edge_margin
         min_y = screen_y + edge_margin - (self.origin_y + LOCAL_TOP * self.scale)
         max_y = screen_y + screen_h - (self.origin_y + LOCAL_BOTTOM * self.scale) - bottom_margin
-        sx, sy = x, y
+        sx = max(min_x, min(max_x, x))
+        sy = max(min_y, min(max_y, y))
+        snapped_x = False
+        snapped_y = False
         if abs(sx - min_x) <= threshold:
             sx = min_x
+            snapped_x = True
         elif abs(sx - max_x) <= threshold:
             sx = max_x
+            snapped_x = True
         if abs(sy - min_y) <= threshold:
             sy = min_y
+            snapped_y = True
         elif abs(sy - max_y) <= threshold:
             sy = max_y
+            snapped_y = True
+        if force_nearest and not snapped_x and not snapped_y:
+            nearest = min(
+                (abs(sx - min_x), "x", min_x),
+                (abs(max_x - sx), "x", max_x),
+                (abs(sy - min_y), "y", min_y),
+                (abs(max_y - sy), "y", max_y),
+                key=lambda item: item[0],
+            )
+            if nearest[1] == "x":
+                sx = nearest[2]
+            else:
+                sy = nearest[2]
         return (sx, sy)

@@ -61,6 +61,27 @@ def _clean_hotkey(value: Any, fallback: str) -> str:
     return cleaned if cleaned in VALID_HOTKEYS else fallback
 
 
+def parse_hhmm(value: Any, fallback: str) -> str:
+    """Validate and normalize a 24-hour HH:MM time string."""
+    if not isinstance(value, str):
+        return fallback
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        return fallback
+    try:
+        h, m = int(parts[0]), int(parts[1])
+    except ValueError:
+        return fallback
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return fallback
+    return f"{h:02d}:{m:02d}"
+
+
+def hhmm_to_minutes(hhmm: str) -> int:
+    h_s, m_s = hhmm.split(":")
+    return int(h_s) * 60 + int(m_s)
+
+
 def is_in_quiet_hours(hour: int, start_hour: int, end_hour: int) -> bool:
     h = hour % 24
     s = start_hour % 24
@@ -94,7 +115,7 @@ class PetConfig:
     seasonal_outfits: bool = False
     show_tilakam: bool = True
     show_jewelry: bool = True
-    remember_position: bool = True
+    remember_position: bool = False
     last_x: Optional[int] = None
     last_y: Optional[int] = None
     monitor_mode: str = "primary"
@@ -103,6 +124,8 @@ class PetConfig:
     auto_sleep_enabled: bool = True
     auto_sleep_min: int = 10
     music_vibe_enabled: bool = True
+    auto_hide_on_fullscreen: bool = True
+    battery_awareness_enabled: bool = True
 
     # Audio
     sounds_enabled: bool = True
@@ -124,11 +147,19 @@ class PetConfig:
     quick_bar_enabled: bool = False
     onboarding_done: bool = False
 
-    # Water & break reminders
+    # Water & break reminders (default: 3 L/day = 18 cups @ 6 cups/L, 10:00–19:00, lunch 13:00–14:00)
     reminders_enabled: bool = True
-    reminder_interval_min: int = 30
+    reminder_interval_min: int = 27
     reminder_snooze_min: int = 5
-    daily_water_goal: int = 8
+    daily_water_goal: int = 18
+    cup_size_ml: int = 167
+    water_schedule_enabled: bool = True
+    water_start_time: str = "10:00"
+    water_end_time: str = "19:00"
+    lunch_break_enabled: bool = True
+    lunch_start_time: str = "13:00"
+    lunch_end_time: str = "14:00"
+    post_focus_water_nudge: bool = True
     custom_water_message: str = ""
     break_reminders_enabled: bool = False
     break_interval_min: int = 45
@@ -138,8 +169,9 @@ class PetConfig:
     quiet_end_hour: int = 8
     last_weekly_summary_week: str = ""
 
-    # XP & friendship progression
+    # XP, focus & friendship progression
     pet_xp: int = 0
+    lifetime_focus_minutes: int = 0
 
     # Hydration stats & history (ISO date -> cups)
     water_count_today: int = 0
@@ -161,7 +193,7 @@ class PetConfig:
         self.seasonal_outfits = _as_bool(self.seasonal_outfits, False)
         self.show_tilakam = _as_bool(self.show_tilakam, True)
         self.show_jewelry = _as_bool(self.show_jewelry, True)
-        self.remember_position = _as_bool(self.remember_position, True)
+        self.remember_position = _as_bool(self.remember_position, False)
 
         if not isinstance(self.monitor_mode, str) or not self.monitor_mode:
             self.monitor_mode = "primary"
@@ -183,6 +215,8 @@ class PetConfig:
         self.auto_sleep_enabled = _as_bool(self.auto_sleep_enabled, True)
         self.auto_sleep_min = _clamp_int(self.auto_sleep_min, 1, 120, 10)
         self.music_vibe_enabled = _as_bool(self.music_vibe_enabled, True)
+        self.auto_hide_on_fullscreen = _as_bool(self.auto_hide_on_fullscreen, True)
+        self.battery_awareness_enabled = _as_bool(self.battery_awareness_enabled, True)
 
         self.sounds_enabled = _as_bool(self.sounds_enabled, True)
         self.volume = _clamp_int(self.volume, 0, 100, 75)
@@ -201,9 +235,17 @@ class PetConfig:
         self.onboarding_done = _as_bool(self.onboarding_done, False)
 
         self.reminders_enabled = _as_bool(self.reminders_enabled, True)
-        self.reminder_interval_min = _clamp_int(self.reminder_interval_min, 5, 180, 30)
+        self.reminder_interval_min = _clamp_int(self.reminder_interval_min, 5, 180, 27)
         self.reminder_snooze_min = _clamp_int(self.reminder_snooze_min, 1, 60, 5)
-        self.daily_water_goal = _clamp_int(self.daily_water_goal, 1, 24, 8)
+        self.daily_water_goal = _clamp_int(self.daily_water_goal, 1, 24, 18)
+        self.cup_size_ml = _clamp_int(self.cup_size_ml, 50, 1000, 167)
+        self.water_schedule_enabled = _as_bool(self.water_schedule_enabled, True)
+        self.water_start_time = parse_hhmm(self.water_start_time, "10:00")
+        self.water_end_time = parse_hhmm(self.water_end_time, "19:00")
+        self.lunch_break_enabled = _as_bool(self.lunch_break_enabled, True)
+        self.lunch_start_time = parse_hhmm(self.lunch_start_time, "13:00")
+        self.lunch_end_time = parse_hhmm(self.lunch_end_time, "14:00")
+        self.post_focus_water_nudge = _as_bool(self.post_focus_water_nudge, True)
         self.custom_water_message = (
             self.custom_water_message.strip()[:48]
             if isinstance(self.custom_water_message, str)
@@ -223,6 +265,7 @@ class PetConfig:
             self.last_weekly_summary_week = ""
 
         self.pet_xp = _clamp_int(self.pet_xp, 0, 1_000_000, 0)
+        self.lifetime_focus_minutes = _clamp_int(self.lifetime_focus_minutes, 0, 1_000_000, 0)
         self.water_count_today = _clamp_int(self.water_count_today, 0, 200, 0)
         if not isinstance(self.water_date, str) or not self.water_date:
             self.water_date = _today_str()
@@ -336,6 +379,85 @@ class PetConfig:
             cursor -= datetime.timedelta(days=1)
         return streak
 
+    def active_water_minutes(self) -> int:
+        """Total active hydration minutes per day excluding the lunch break."""
+        start = hhmm_to_minutes(self.water_start_time)
+        end = hhmm_to_minutes(self.water_end_time)
+        if end <= start:
+            return 0
+        total = end - start
+        if self.lunch_break_enabled:
+            l_start = hhmm_to_minutes(self.lunch_start_time)
+            l_end = hhmm_to_minutes(self.lunch_end_time)
+            if l_end > l_start:
+                total -= max(0, min(end, l_end) - max(start, l_start))
+        return max(0, total)
+
+    def recommended_water_interval_min(self) -> int:
+        """Minutes between water reminders to fit daily_water_goal into the active window."""
+        active = self.active_water_minutes()
+        if active <= 0:
+            return self.reminder_interval_min
+        return max(5, int(round(active / max(1, self.daily_water_goal))))
+
+    def water_schedule_elapsed_min(self, hour: int, minute: int) -> Optional[int]:
+        """Return active elapsed minutes since water_start_time, or None outside window / during lunch."""
+        start = hhmm_to_minutes(self.water_start_time)
+        end = hhmm_to_minutes(self.water_end_time)
+        if end <= start:
+            return None
+        now_min = (hour % 24) * 60 + (minute % 60)
+        if now_min < start or now_min >= end:
+            return None
+        if self.lunch_break_enabled:
+            l_start = hhmm_to_minutes(self.lunch_start_time)
+            l_end = hhmm_to_minutes(self.lunch_end_time)
+            if l_end > l_start:
+                if l_start <= now_min < l_end:
+                    return None
+                if now_min >= l_end:
+                    overlap = max(0, min(end, l_end) - max(start, l_start))
+                    return (now_min - start) - overlap
+        return now_min - start
+
+    def format_volume_ml(self, cups: int) -> str:
+        c = max(0, int(cups))
+        if self.cup_size_ml == 167 and c % 3 == 0:
+            litres = c / 6.0
+            if litres >= 1.0:
+                return f"{litres:.2f}".rstrip("0").rstrip(".") + " L"
+            return f"{int(round(litres * 1000))} ml"
+        ml = c * max(50, int(self.cup_size_ml))
+        if ml >= 1000:
+            return f"{ml / 1000.0:.2f}".rstrip("0").rstrip(".") + " L"
+        return f"{ml} ml"
+
+    def best_streak(self) -> int:
+        merged = dict(self.water_history)
+        merged[self.water_date] = self.water_count_today
+        goal = max(1, self.daily_water_goal)
+        hit_dates = sorted(
+            datetime.date.fromisoformat(k)
+            for k, v in merged.items()
+            if v >= goal
+        )
+        if not hit_dates:
+            return 0
+        best = 1
+        run = 1
+        for prev, curr in zip(hit_dates, hit_dates[1:]):
+            if (curr - prev).days == 1:
+                run += 1
+                best = max(best, run)
+            else:
+                run = 1
+        return best
+
+    def lifetime_cups(self) -> int:
+        merged = dict(self.water_history)
+        merged[self.water_date] = self.water_count_today
+        return sum(merged.values())
+
     def weekly_summary(self, today: Optional[str] = None) -> dict[str, float | int]:
         rows = self.recent_history(days=7, today=today)
         total = sum(c for _, c in rows)
@@ -343,9 +465,11 @@ class PetConfig:
         days_hit = sum(1 for _, c in rows if c >= goal)
         return {
             "total_cups": total,
+            "total_ml": total * max(50, int(self.cup_size_ml)),
             "avg_cups": round(total / 7.0, 1),
             "days_hit_goal": days_hit,
             "streak": self.current_streak(today),
+            "best_streak": self.best_streak(),
         }
 
     def export_history_csv(self, output_path: str) -> int:

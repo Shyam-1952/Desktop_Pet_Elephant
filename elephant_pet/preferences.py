@@ -95,7 +95,7 @@ class _PetPreviewWidget(Gtk.DrawingArea):
         w = widget.get_allocated_width()
         h = widget.get_allocated_height()
         cr.save()
-        cr.translate((w - self._geo.win_w) / 2.0, (h - self._geo.win_h) / 2.0 + 10.0)
+        cr.translate((w - self._geo.win_w) / 2.0, h / 2.0 - self._geo.origin_y + 12.0)
         self._renderer.draw(cr, self._pet)
         cr.restore()
         return False
@@ -430,7 +430,7 @@ class PreferencesDialog(Gtk.Dialog):
         grid.attach(self.quick_bar_chk, 0, row, 2, 1)
         row += 1
 
-        self.snap_chk = Gtk.CheckButton(label="Snap magnetically to screen edges when dragged")
+        self.snap_chk = Gtk.CheckButton(label="Keep elephant docked to nearest screen edge (any side)")
         self.snap_chk.set_active(config.snap_to_edges)
         grid.attach(self.snap_chk, 0, row, 2, 1)
         row += 1
@@ -444,9 +444,19 @@ class PreferencesDialog(Gtk.Dialog):
         self.auto_sleep_spin.set_value(config.auto_sleep_min)
         row = self._add_row(grid, row, "Idle sleep after (min)", self.auto_sleep_spin)
 
-        self.music_vibe_chk = Gtk.CheckButton(label="Bob head when media is playing (MPRIS)")
+        self.music_vibe_chk = Gtk.CheckButton(label="Bob head & react when media plays (MPRIS)")
         self.music_vibe_chk.set_active(config.music_vibe_enabled)
         grid.attach(self.music_vibe_chk, 0, row, 2, 1)
+        row += 1
+
+        self.fullscreen_hide_chk = Gtk.CheckButton(label="Auto-hide when a fullscreen app is active (X11)")
+        self.fullscreen_hide_chk.set_active(config.auto_hide_on_fullscreen)
+        grid.attach(self.fullscreen_hide_chk, 0, row, 2, 1)
+        row += 1
+
+        self.battery_chk = Gtk.CheckButton(label="Battery awareness (drowsy ≤20%, sparkle on charge)")
+        self.battery_chk.set_active(config.battery_awareness_enabled)
+        grid.attach(self.battery_chk, 0, row, 2, 1)
         row += 1
 
         self.remember_pos_chk = Gtk.CheckButton(label="Remember dragged position")
@@ -466,7 +476,7 @@ class PreferencesDialog(Gtk.Dialog):
         grid.attach(self.reminders_chk, 0, row, 2, 1)
         row += 1
 
-        self.interval_spin = Gtk.SpinButton.new_with_range(5, 180, 5)
+        self.interval_spin = Gtk.SpinButton.new_with_range(5, 180, 1)
         self.interval_spin.set_value(config.reminder_interval_min)
         row = self._add_row(grid, row, "Water interval (min)", self.interval_spin)
 
@@ -477,6 +487,60 @@ class PreferencesDialog(Gtk.Dialog):
         self.goal_spin = Gtk.SpinButton.new_with_range(1, 24, 1)
         self.goal_spin.set_value(config.daily_water_goal)
         row = self._add_row(grid, row, "Daily goal (cups)", self.goal_spin)
+
+        self.cup_ml_spin = Gtk.SpinButton.new_with_range(50, 1000, 1)
+        self.cup_ml_spin.set_value(config.cup_size_ml)
+        row = self._add_row(grid, row, "Cup size (ml)", self.cup_ml_spin)
+
+        self.schedule_chk = Gtk.CheckButton(label="Water schedule (HH:MM)")
+        self.schedule_chk.set_active(config.water_schedule_enabled)
+        sched_box = Gtk.Box(spacing=6)
+        self.water_start_entry = Gtk.Entry(width_chars=5)
+        self.water_start_entry.set_text(config.water_start_time)
+        self.water_end_entry = Gtk.Entry(width_chars=5)
+        self.water_end_entry.set_text(config.water_end_time)
+        sched_box.pack_start(self.water_start_entry, True, True, 0)
+        sched_box.pack_start(Gtk.Label(label="to"), False, False, 0)
+        sched_box.pack_start(self.water_end_entry, True, True, 0)
+        grid.attach(self.schedule_chk, 0, row, 1, 1)
+        grid.attach(sched_box, 1, row, 1, 1)
+        row += 1
+
+        self.lunch_chk = Gtk.CheckButton(label="Skip lunch break (HH:MM)")
+        self.lunch_chk.set_active(config.lunch_break_enabled)
+        lunch_box = Gtk.Box(spacing=6)
+        self.lunch_start_entry = Gtk.Entry(width_chars=5)
+        self.lunch_start_entry.set_text(config.lunch_start_time)
+        self.lunch_end_entry = Gtk.Entry(width_chars=5)
+        self.lunch_end_entry.set_text(config.lunch_end_time)
+        lunch_box.pack_start(self.lunch_start_entry, True, True, 0)
+        lunch_box.pack_start(Gtk.Label(label="to"), False, False, 0)
+        lunch_box.pack_start(self.lunch_end_entry, True, True, 0)
+        grid.attach(self.lunch_chk, 0, row, 1, 1)
+        grid.attach(lunch_box, 1, row, 1, 1)
+        row += 1
+
+        self._sched_hint_lbl = Gtk.Label(xalign=0)
+        self._update_schedule_hint()
+        grid.attach(self._sched_hint_lbl, 0, row, 2, 1)
+        row += 1
+        for w in (
+            self.goal_spin,
+            self.cup_ml_spin,
+            self.schedule_chk,
+            self.lunch_chk,
+            self.water_start_entry,
+            self.water_end_entry,
+            self.lunch_start_entry,
+            self.lunch_end_entry,
+        ):
+            sig = "toggled" if isinstance(w, Gtk.CheckButton) else ("value-changed" if isinstance(w, Gtk.SpinButton) else "changed")
+            w.connect(sig, lambda *_a: self._update_schedule_hint())
+
+        self.post_focus_nudge_chk = Gtk.CheckButton(label="Nudge for water after a Focus session ends")
+        self.post_focus_nudge_chk.set_active(config.post_focus_water_nudge)
+        grid.attach(self.post_focus_nudge_chk, 0, row, 2, 1)
+        row += 1
 
         self.water_msg_entry = Gtk.Entry(placeholder_text="Default: Time for water!")
         self.water_msg_entry.set_text(config.custom_water_message)
@@ -591,10 +655,38 @@ class PreferencesDialog(Gtk.Dialog):
         grid.attach(tips_btn, 0, row, 2, 1)
         return grid
 
+    def _update_schedule_hint(self) -> None:
+        tmp = self._config.copy()
+        tmp.daily_water_goal = int(self.goal_spin.get_value())
+        tmp.cup_size_ml = int(self.cup_ml_spin.get_value())
+        tmp.water_schedule_enabled = self.schedule_chk.get_active()
+        tmp.water_start_time = self.water_start_entry.get_text()
+        tmp.water_end_time = self.water_end_entry.get_text()
+        tmp.lunch_break_enabled = self.lunch_chk.get_active()
+        tmp.lunch_start_time = self.lunch_start_entry.get_text()
+        tmp.lunch_end_time = self.lunch_end_entry.get_text()
+        tmp.sanitize()
+        vol = tmp.format_volume_ml(tmp.daily_water_goal)
+        if tmp.water_schedule_enabled:
+            active = tmp.active_water_minutes()
+            rec = tmp.recommended_water_interval_min()
+            self._sched_hint_lbl.set_markup(
+                f"<small>{active} min active → every <b>{rec} min</b> for {tmp.daily_water_goal} cups ({vol})</small>"
+            )
+        else:
+            self._sched_hint_lbl.set_markup(
+                f"<small>Daily target: {tmp.daily_water_goal} cups ({vol})</small>"
+            )
+
     def _refresh_stats_label(self) -> None:
         streak = self._config.current_streak()
+        best = self._config.best_streak()
+        vol = self._config.format_volume_ml(self._config.water_count_today)
+        life = self._config.lifetime_cups()
+        foc = self._config.lifetime_focus_minutes
         self._stats_lbl.set_markup(
-            f"<b>Last 7 days</b>  ·  Today: {self._config.water_count_today}/{self._config.daily_water_goal}  ·  Streak: {streak}d"
+            f"<b>Last 7 days</b>  ·  Today: {self._config.water_count_today}/{self._config.daily_water_goal} ({vol})  ·  Streak: {streak}d (best {best}d)\n"
+            f"<small>Lifetime: {life} cups  ·  {foc} min focused</small>"
         )
 
     def _handle_chart_adjust(self, date_str: str, new_cups: int) -> None:
@@ -623,6 +715,8 @@ class PreferencesDialog(Gtk.Dialog):
         self.auto_sleep_chk.set_active(cfg.auto_sleep_enabled)
         self.auto_sleep_spin.set_value(cfg.auto_sleep_min)
         self.music_vibe_chk.set_active(cfg.music_vibe_enabled)
+        self.fullscreen_hide_chk.set_active(cfg.auto_hide_on_fullscreen)
+        self.battery_chk.set_active(cfg.battery_awareness_enabled)
         self.remember_pos_chk.set_active(cfg.remember_position)
         self.printscreen_chk.set_active(cfg.auto_hide_on_printscreen)
         self.sound_chk.set_active(cfg.sounds_enabled)
@@ -637,6 +731,15 @@ class PreferencesDialog(Gtk.Dialog):
         self.interval_spin.set_value(cfg.reminder_interval_min)
         self.snooze_spin.set_value(cfg.reminder_snooze_min)
         self.goal_spin.set_value(cfg.daily_water_goal)
+        self.cup_ml_spin.set_value(cfg.cup_size_ml)
+        self.schedule_chk.set_active(cfg.water_schedule_enabled)
+        self.water_start_entry.set_text(cfg.water_start_time)
+        self.water_end_entry.set_text(cfg.water_end_time)
+        self.lunch_chk.set_active(cfg.lunch_break_enabled)
+        self.lunch_start_entry.set_text(cfg.lunch_start_time)
+        self.lunch_end_entry.set_text(cfg.lunch_end_time)
+        self._update_schedule_hint()
+        self.post_focus_nudge_chk.set_active(cfg.post_focus_water_nudge)
         self.water_msg_entry.set_text(cfg.custom_water_message)
         self.break_chk.set_active(cfg.break_reminders_enabled)
         self.break_interval_spin.set_value(cfg.break_interval_min)
@@ -663,6 +766,8 @@ class PreferencesDialog(Gtk.Dialog):
         updated.auto_sleep_enabled = self.auto_sleep_chk.get_active()
         updated.auto_sleep_min = int(self.auto_sleep_spin.get_value())
         updated.music_vibe_enabled = self.music_vibe_chk.get_active()
+        updated.auto_hide_on_fullscreen = self.fullscreen_hide_chk.get_active()
+        updated.battery_awareness_enabled = self.battery_chk.get_active()
         updated.remember_position = self.remember_pos_chk.get_active()
         updated.auto_hide_on_printscreen = self.printscreen_chk.get_active()
         updated.sounds_enabled = self.sound_chk.get_active()
@@ -677,6 +782,14 @@ class PreferencesDialog(Gtk.Dialog):
         updated.reminder_interval_min = int(self.interval_spin.get_value())
         updated.reminder_snooze_min = int(self.snooze_spin.get_value())
         updated.daily_water_goal = int(self.goal_spin.get_value())
+        updated.cup_size_ml = int(self.cup_ml_spin.get_value())
+        updated.water_schedule_enabled = self.schedule_chk.get_active()
+        updated.water_start_time = self.water_start_entry.get_text()
+        updated.water_end_time = self.water_end_entry.get_text()
+        updated.lunch_break_enabled = self.lunch_chk.get_active()
+        updated.lunch_start_time = self.lunch_start_entry.get_text()
+        updated.lunch_end_time = self.lunch_end_entry.get_text()
+        updated.post_focus_water_nudge = self.post_focus_nudge_chk.get_active()
         updated.custom_water_message = self.water_msg_entry.get_text()
         updated.break_reminders_enabled = self.break_chk.get_active()
         updated.break_interval_min = int(self.break_interval_spin.get_value())
@@ -737,6 +850,7 @@ class PreferencesDialog(Gtk.Dialog):
         elif response == Gtk.ResponseType.REJECT:
             defaults = PetConfig(
                 pet_xp=self._config.pet_xp,
+                lifetime_focus_minutes=self._config.lifetime_focus_minutes,
                 water_count_today=self._config.water_count_today,
                 water_date=self._config.water_date,
                 water_history=dict(self._config.water_history),

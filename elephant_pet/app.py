@@ -123,10 +123,13 @@ class DesktopPet(Gtk.Window):
         self._fetch_win: Optional[FetchBallWindow] = None
         self._fetch_ball: Optional[dict[str, float]] = None
 
-        # Environment monitor (desktop idle & MPRIS music)
+        # Environment monitor (desktop idle, MPRIS music, battery & fullscreen)
+        self._hidden_by_fullscreen = False
         self._env = EnvironmentMonitor(interval_sec=5.0)
         self._env.check_idle = self.config.auto_sleep_enabled
         self._env.check_music = self.config.music_vibe_enabled
+        self._env.check_battery = self.config.battery_awareness_enabled
+        self._env.check_fullscreen = self.config.auto_hide_on_fullscreen
         self._env.start()
 
         self.connect("draw", self.on_draw)
@@ -158,8 +161,44 @@ class DesktopPet(Gtk.Window):
 
         self._build_menu()
         self._start_hotkey_listener()
+        self._screen = screen
+        self._screen_sig_ids = [
+            screen.connect("size-changed", lambda _s: self._sync_monitor_bounds()),
+            screen.connect("monitors-changed", lambda _s: self._sync_monitor_bounds()),
+        ]
         self.reminders.send_weekly_summary(force=False)
+        GLib.timeout_add(900, lambda: (self.pet.greet_on_start(), False)[1])
         self._tick_source_id = GLib.timeout_add(TICK_MS, self.tick)
+
+    def _sync_monitor_bounds(self) -> None:
+        """Keep the pet anchored to the right corner/edge when resolution or scaling changes."""
+        bounds = resolve_bounds(self._display, self.config.monitor_mode)
+        if (bounds.x, bounds.y, bounds.width, bounds.height) == (
+            self.screen_x,
+            self.screen_y,
+            self.screen_w,
+            self.screen_h,
+        ):
+            return
+        self.screen_x = bounds.x
+        self.screen_y = bounds.y
+        self.screen_w = bounds.width
+        self.screen_h = bounds.height
+        self.pet.update_geometry(
+            self.geometry, self.screen_w, self.screen_h, self.screen_x, self.screen_y
+        )
+        if not self._using_layer_shell:
+            self.move(int(self.pet.x), int(self.pet.y))
+        self.update_input_shape(force=True)
+        self.queue_draw()
+
+    def _disconnect_screen_signals(self) -> None:
+        for sig_id in getattr(self, "_screen_sig_ids", ()):
+            try:
+                self._screen.disconnect(sig_id)
+            except Exception:
+                pass
+        self._screen_sig_ids = []
 
     # ------------------------------------------------------------------
     # Config & live updates
@@ -183,6 +222,8 @@ class DesktopPet(Gtk.Window):
             "auto_sleep_enabled",
             "auto_sleep_min",
             "music_vibe_enabled",
+            "auto_hide_on_fullscreen",
+            "battery_awareness_enabled",
             "remember_position",
             "auto_hide_on_printscreen",
             "hotkey_toggle",
@@ -202,6 +243,14 @@ class DesktopPet(Gtk.Window):
             "reminder_interval_min",
             "reminder_snooze_min",
             "daily_water_goal",
+            "cup_size_ml",
+            "water_schedule_enabled",
+            "water_start_time",
+            "water_end_time",
+            "lunch_break_enabled",
+            "lunch_start_time",
+            "lunch_end_time",
+            "post_focus_water_nudge",
             "custom_water_message",
             "break_reminders_enabled",
             "break_interval_min",
@@ -215,6 +264,11 @@ class DesktopPet(Gtk.Window):
 
         self._env.check_idle = self.config.auto_sleep_enabled
         self._env.check_music = self.config.music_vibe_enabled
+        self._env.check_battery = self.config.battery_awareness_enabled
+        self._env.check_fullscreen = self.config.auto_hide_on_fullscreen
+        if not self.config.auto_hide_on_fullscreen and self._hidden_by_fullscreen:
+            self._hidden_by_fullscreen = False
+            self._reveal()
         self.sound.configure(self.config.sounds_enabled, self.config.volume)
         if scale_changed or monitor_changed:
             bounds = resolve_bounds(self._display, self.config.monitor_mode)
@@ -313,6 +367,9 @@ class DesktopPet(Gtk.Window):
                     ("Apple", lambda _w: self.pet.start_feeding("apple")),
                     ("Banana", lambda _w: self.pet.start_feeding("banana")),
                     ("Carrot", lambda _w: self.pet.start_feeding("carrot")),
+                    ("Sugarcane", lambda _w: self.pet.start_feeding("sugarcane")),
+                    ("Modak", lambda _w: self.pet.start_feeding("modak")),
+                    ("Laddu", lambda _w: self.pet.start_feeding("laddu")),
                 ],
             )
         )
@@ -320,6 +377,9 @@ class DesktopPet(Gtk.Window):
             self._build_submenu(
                 "Play & Gestures",
                 [
+                    ("Namaskaram!", lambda _w: self.pet.trigger_action("namaskaram")),
+                    ("Spin!", lambda _w: self.pet.trigger_action("spin")),
+                    ("20-20-20 Eye Break", lambda _w: self.pet.start_eye_break(20)),
                     ("Cross-Screen Fetch!", lambda _w: self.start_cross_screen_fetch()),
                     ("Toss Ball (here)", lambda _w: self.pet.toss_toy("ball")),
                     ("Toss Peanut", lambda _w: self.pet.toss_toy("peanut")),
@@ -452,7 +512,7 @@ class DesktopPet(Gtk.Window):
 
     def _run_quick_action(self, act: str) -> None:
         if act == "feed":
-            self.pet.start_feeding(random.choice(("apple", "banana", "carrot")))
+            self.pet.start_feeding(random.choice(("apple", "banana", "carrot", "sugarcane", "modak", "laddu")))
         elif act == "fetch":
             self.start_cross_screen_fetch()
         elif act == "water":
@@ -547,6 +607,7 @@ class DesktopPet(Gtk.Window):
         GLib.timeout_add(safety_ms, self._reveal)
 
     def toggle_hidden(self) -> bool:
+        self._hidden_by_fullscreen = False
         if self.get_visible() and self.pet.fade_target > 0.5:
             # Smooth fade out before hiding
             self.pet.fade_target = 0.0
@@ -907,7 +968,22 @@ class DesktopPet(Gtk.Window):
         self._step_fetch_ball()
 
         if self.pet.frame % 25 == 0:
-            self.pet.update_environment(self._env.idle_ms, self._env.music_playing)
+            self._sync_monitor_bounds()
+            self.pet.update_environment(
+                self._env.idle_ms,
+                self._env.music_playing,
+                music_track=self._env.music_track,
+                battery_percent=self._env.battery_percent,
+                battery_charging=self._env.battery_charging,
+            )
+            if self.config.auto_hide_on_fullscreen:
+                if self._env.fullscreen_active and self.get_visible():
+                    self._hidden_by_fullscreen = True
+                    self.hide()
+                    self._refresh_menu_labels()
+                elif not self._env.fullscreen_active and self._hidden_by_fullscreen:
+                    self._hidden_by_fullscreen = False
+                    self._reveal()
 
         moved = self.pet.tick()
         if moved and not self._using_layer_shell:
@@ -948,6 +1024,7 @@ class DesktopPet(Gtk.Window):
         if self._fetch_win is not None:
             self._fetch_win.destroy()
             self._fetch_win = None
+        self._disconnect_screen_signals()
         self._env.stop()
         self._stop_listener()
         if self._tick_source_id is not None:
@@ -956,6 +1033,7 @@ class DesktopPet(Gtk.Window):
         Gtk.main_quit()
 
     def _on_destroy(self, _widget: Gtk.Widget) -> None:
+        self._disconnect_screen_signals()
         self._env.stop()
         self._stop_listener()
         if self._fetch_win is not None:

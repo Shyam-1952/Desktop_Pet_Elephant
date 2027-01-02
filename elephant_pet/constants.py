@@ -22,6 +22,10 @@ GESTURE_TICKS = 90
 DANCE_TICKS = 140
 YAWN_TICKS = 95
 BUBBLES_TICKS = 120
+NAMASKARAM_TICKS = 85
+SPIN_TICKS = 60
+EYE_BREAK_SECONDS = 20
+EYE_BREAK_TICKS = EYE_BREAK_SECONDS * 25
 FEED_TICKS = 130
 FOOD_VISIBLE_TICKS = 95
 TOY_TICKS = 145
@@ -61,8 +65,8 @@ XP_PLAY = 5
 XP_FETCH = 12
 MAX_LEVEL = 10
 
-# Reminder timing & messages
-REMINDER_DISPLAY_TICKS = 450
+# Reminder timing & messages (0 = stay visible until the user chooses an action)
+REMINDER_DISPLAY_TICKS = 0
 REMINDER_DEFAULT_TEXT = "Time for water!"
 BREAK_MESSAGES = (
     "Blink & relax eyes!",
@@ -122,11 +126,22 @@ INTERACTION_FOOT = "foot"
 INTERACTION_TAIL = "tail"
 
 # Foods, gestures & toys
-FOOD_TYPES = ("apple", "banana", "carrot")
-GESTURE_TYPES = ("wave", "flap", "spray", "trumpet", "dance", "yawn", "bubbles")
+FOOD_TYPES = ("apple", "banana", "carrot", "sugarcane", "modak", "laddu")
+FOOD_XP = {
+    "sugarcane": 14,
+    "modak": 15,
+    "laddu": 14,
+}
+FOOD_MESSAGES = {
+    "sugarcane": "Sweet sugarcane!",
+    "modak": "Modak bliss!",
+    "laddu": "Yummy laddu!",
+}
+GESTURE_TYPES = ("wave", "flap", "spray", "trumpet", "dance", "yawn", "bubbles", "namaskaram", "spin")
 TOY_TYPES = ("ball", "peanut")
+STREAK_MILESTONES = (3, 7, 14, 30)
 
-# Outfits & unlock levels
+# Outfits & unlock levels (Levels 2–10)
 OUTFIT_AUTO = "auto"
 OUTFIT_NONE = "none"
 OUTFIT_FLOWER = "flower"
@@ -134,6 +149,13 @@ OUTFIT_SUNGLASSES = "sunglasses"
 OUTFIT_BOW = "bow"
 OUTFIT_SCARF = "scarf"
 OUTFIT_LEAF = "leaf"
+OUTFIT_NETTIPATTAM = "nettipattam"
+OUTFIT_BELL = "bell"
+OUTFIT_SADDLE = "saddle"
+OUTFIT_LOTUS = "lotus"
+OUTFIT_HALO = "halo"
+OUTFIT_CAPE = "cape"
+OUTFIT_CROWN = "crown"
 
 OUTFIT_LABELS = {
     OUTFIT_AUTO: "Auto (mood & time)",
@@ -143,14 +165,28 @@ OUTFIT_LABELS = {
     OUTFIT_BOW: "Ribbon Bow",
     OUTFIT_SCARF: "Cozy Scarf",
     OUTFIT_LEAF: "Sprout Leaf",
+    OUTFIT_NETTIPATTAM: "Royal Nettipattam",
+    OUTFIT_BELL: "Golden Temple Bell",
+    OUTFIT_SADDLE: "Silk Saddle Cloth",
+    OUTFIT_LOTUS: "Lotus Crown",
+    OUTFIT_HALO: "Golden Halo",
+    OUTFIT_CAPE: "Royal Silk Cape",
+    OUTFIT_CROWN: "Temple Crown",
 }
 OUTFIT_UNLOCK_LEVEL = {
     OUTFIT_SCARF: 2,
     OUTFIT_LEAF: 3,
+    OUTFIT_NETTIPATTAM: 4,
+    OUTFIT_BELL: 5,
+    OUTFIT_SADDLE: 6,
+    OUTFIT_LOTUS: 7,
+    OUTFIT_HALO: 8,
+    OUTFIT_CAPE: 9,
+    OUTFIT_CROWN: 10,
 }
 VALID_OUTFITS = tuple(OUTFIT_LABELS.keys())
 
-# Dedicated sound map (all 17 .wav files in sounds/)
+# Dedicated sound map (all 18 .wav files in sounds/)
 SOUND_FILES = {
     "walk": "walk.wav",
     "gajjelu_step": "gajjelu_step.wav",
@@ -171,6 +207,8 @@ SOUND_FILES = {
     "focus_done": "focus_done.wav",
     "dance": "dance.wav",
     "toy": "click.wav",
+    "namaskaram": "gajjelu_step.wav",
+    "spin": "dance.wav",
 }
 
 SOUND_COOLDOWNS = {

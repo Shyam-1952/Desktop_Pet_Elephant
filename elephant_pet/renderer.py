@@ -55,6 +55,7 @@ class ReminderBubbleLayout:
     bubble_rect: Rect
     yes_rect: Rect
     snooze_rect: Rect
+    placed_below: bool = False
 
 
 @dataclass
@@ -519,8 +520,10 @@ class ElephantRenderer:
                 candidates.append("play")
             else:
                 candidates.append("stand")
-        elif pet.action in ("spray", "bubbles", "trumpet", "wave", "flap"):
+        elif pet.action in ("spray", "bubbles", "trumpet", "wave", "flap", "spin"):
             candidates.append("happy")
+        elif pet.action == "namaskaram":
+            candidates.extend(["front_happy", "front", "happy"] if has_front else ["happy"])
         elif pet.action == "yawn":
             candidates.extend(["front_blink", "blink", "stand"] if has_front else ["blink", "stand"])
         elif pet.reaction in ("happy", "head_tickled", "surprise", "body_tickled"):
@@ -746,6 +749,24 @@ class ElephantRenderer:
 
         cr.restore()
 
+    def _place_overlay_y(
+        self,
+        pet: PetState,
+        overlay_h: float,
+        offset_above: float = 38.0,
+        offset_below: float = 52.0,
+    ) -> tuple[float, bool]:
+        """Return (window_y, placed_below), flipping below when near the top screen edge."""
+        geo = pet.geometry
+        scale = geo.scale
+        above_y = geo.origin_y - offset_above * scale - overlay_h
+        if pet.y + above_y < pet.screen_y + 4.0:
+            below_y = geo.origin_y + offset_below * scale
+            max_win_y = geo.win_h - overlay_h - 4.0
+            max_screen_y = pet.screen_y + pet.screen_h - pet.y - overlay_h - 4.0
+            return (max(4.0, min(below_y, max_win_y, max_screen_y)), True)
+        return (max(4.0, above_y), False)
+
     def compute_quick_bar_layout(self, pet: PetState) -> QuickBarLayout:
         geo = pet.geometry
         scale = geo.scale
@@ -757,7 +778,7 @@ class ElephantRenderer:
         bar_w = count * btn_size + (count - 1) * gap + pad_x * 2
         bar_h = btn_size + pad_y * 2
         bx = max(4.0, min(geo.win_w - bar_w - 4.0, geo.origin_x - bar_w / 2.0))
-        by = max(4.0, geo.origin_y - 46.0 * scale - bar_h)
+        by, _ = self._place_overlay_y(pet, bar_h, offset_above=46.0, offset_below=52.0)
         buttons: dict[str, Rect] = {}
         for idx, act in enumerate(QUICK_BAR_ACTIONS):
             buttons[act] = Rect(bx + pad_x + idx * (btn_size + gap), by + pad_y, btn_size, btn_size)
@@ -795,14 +816,14 @@ class ElephantRenderer:
         bh = ext.height + 5.0 * (scale / 2.0) + btn_h + pad_y * 2
 
         bx = max(4.0, min(geo.win_w - bw - 4.0, geo.origin_x - bw / 2.0))
-        by = max(4.0, geo.origin_y - 38.0 * scale - bh)
+        by, placed_below = self._place_overlay_y(pet, bh, offset_above=38.0, offset_below=52.0)
 
         btn_y = by + bh - pad_y - btn_h
         row_x = bx + (bw - row_w) / 2.0
         yes_rect = Rect(row_x, btn_y, yes_w, btn_h)
         snooze_rect = Rect(row_x + yes_w + btn_gap, btn_y, snooze_w, btn_h)
         bubble_rect = Rect(bx, by, bw, bh)
-        return ReminderBubbleLayout(bubble_rect, yes_rect, snooze_rect)
+        return ReminderBubbleLayout(bubble_rect, yes_rect, snooze_rect, placed_below=placed_below)
 
     def draw(self, cr: cairo.Context, pet: PetState) -> None:
         cr.set_operator(cairo.OPERATOR_CLEAR)
@@ -895,10 +916,13 @@ class ElephantRenderer:
         cr.fill()
         cr.restore()
 
-        # Smooth non-singular horizontal flip
+        # Smooth non-singular horizontal flip (plus graceful spin twirl)
         facing = pet.facing_scale
+        if pet.action == "spin":
+            spin_t = max(0.0, min(1.0, (60 - pet.action_ticks_left) / 60.0))
+            facing = math.cos(spin_t * 2.0 * math.pi) * (1.0 if pet.direction >= 0 else -1.0)
         if abs(facing) < 0.08:
-            facing = 0.08 if pet.direction >= 0 else -0.08
+            facing = 0.08 if (facing >= 0 if pet.action == "spin" else pet.direction >= 0) else -0.08
 
         feet_anchor_y = 46.0 * scale
         cr.save()
@@ -906,6 +930,11 @@ class ElephantRenderer:
         cr.scale(pet.scale_x, pet.scale_y)
         if pet.action == "dance":
             cr.rotate(math.radians(math.sin(pet.frame * 0.28) * 4.5))
+        elif pet.action == "namaskaram":
+            bow_t = max(0.0, min(1.0, (85 - pet.action_ticks_left) / 85.0))
+            bow_amt = math.sin(bow_t * math.pi)
+            bow_dir = 1.0 if pet.direction >= 0 else -1.0
+            cr.rotate(math.radians(bow_dir * 6.5 * bow_amt))
         cr.translate(0.0, -feet_anchor_y)
 
         if use_photo:
@@ -998,6 +1027,10 @@ class ElephantRenderer:
         if pet.hovered_part and pet.hover_alpha > 0.05 and not pet.dragging:
             self._draw_hover_glow(cr, pet.hovered_part, pet.hover_alpha, is_photo=use_photo)
         cr.restore()
+
+        # 20-20-20 visual eye-break ring behind overlays
+        if pet.eye_break_ticks_left > 0:
+            self._draw_eye_break_ring(cr, pet, base_x, base_y, scale)
 
         # Crisp unmirrored window-space overlays (priority order)
         self.last_reminder_layout = None
@@ -1891,6 +1924,144 @@ class ElephantRenderer:
                 cr.arc(0, 0, 4.0, 0, 2 * math.pi)
                 cr.fill()
                 cr.restore()
+        elif outfit == "nettipattam":
+            # Lv 4: Kerala/South Indian golden temple forehead ornament
+            nx, ny = head_x + 8.8, head_y - 9.0
+            cr.set_source_rgb(0.95, 0.76, 0.16)
+            cr.new_path()
+            cr.move_to(nx - 6.0, ny - 5.5)
+            cr.curve_to(nx + 1.0, ny - 9.5, nx + 7.5, ny - 4.0, nx + 6.5, ny + 4.0)
+            cr.curve_to(nx + 4.5, ny + 8.5, nx - 1.0, ny + 7.5, nx - 5.5, ny + 2.0)
+            cr.close_path()
+            cr.fill_preserve()
+            cr.set_source_rgb(0.70, 0.46, 0.08)
+            cr.set_line_width(0.8)
+            cr.stroke()
+            cr.set_source_rgb(0.88, 0.18, 0.22)
+            cr.new_path()
+            cr.arc(nx + 1.5, ny - 0.5, 2.0, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(1.0, 0.94, 0.52)
+            for bx, by in ((-2.5, -3.5), (1.5, -5.0), (4.8, -2.0), (4.2, 2.5), (0.5, 4.2)):
+                cr.new_path()
+                cr.arc(nx + bx, ny + by, 1.0, 0, 2 * math.pi)
+                cr.fill()
+        elif outfit == "bell":
+            # Lv 5: Golden temple neck bell on crimson cord
+            sy = head_y + 16.5
+            cr.set_source_rgb(0.80, 0.16, 0.20)
+            cr.set_line_width(2.0)
+            cr.new_path()
+            cr.move_to(head_x - 13.0, sy - 1.0)
+            cr.curve_to(head_x - 3.0, sy + 5.0, head_x + 5.0, sy + 4.5, head_x + 11.0, sy + 0.5)
+            cr.stroke()
+            bx, by = head_x + 3.5, sy + 6.5
+            cr.set_source_rgb(0.96, 0.78, 0.18)
+            cr.new_path()
+            cr.move_to(bx - 3.6, by + 2.8)
+            cr.curve_to(bx - 3.8, by - 3.0, bx + 3.8, by - 3.0, bx + 3.6, by + 2.8)
+            cr.close_path()
+            cr.fill_preserve()
+            cr.set_source_rgb(0.68, 0.45, 0.06)
+            cr.set_line_width(0.8)
+            cr.stroke()
+            cr.set_source_rgb(0.45, 0.28, 0.06)
+            cr.new_path()
+            cr.arc(bx, by + 3.3, 1.3, 0, 2 * math.pi)
+            cr.fill()
+        elif outfit == "saddle":
+            # Lv 6: Embroidered crimson & gold festive cloth across back
+            cx, cy = head_x - 24.0, head_y + 14.0
+            cr.set_source_rgb(0.80, 0.16, 0.24)
+            _rounded_rect_path(cr, cx - 14.0, cy - 2.0, 24.0, 15.0, 4.0)
+            cr.fill_preserve()
+            cr.set_source_rgb(0.97, 0.78, 0.20)
+            cr.set_line_width(1.6)
+            cr.stroke()
+            for tx in range(-11, 9, 4):
+                cr.set_source_rgb(0.99, 0.84, 0.30)
+                cr.new_path()
+                cr.arc(cx + tx, cy + 13.5, 1.2, 0, 2 * math.pi)
+                cr.fill()
+        elif outfit == "lotus":
+            # Lv 7: Sacred blooming pink lotus crown
+            lx, ly = head_x + 2.0, head_y - 16.0
+            for ang_deg, col in (
+                (-55, (0.94, 0.48, 0.66)),
+                (-28, (0.98, 0.62, 0.76)),
+                (28, (0.98, 0.62, 0.76)),
+                (55, (0.94, 0.48, 0.66)),
+                (0, (1.0, 0.78, 0.86)),
+            ):
+                cr.save()
+                cr.translate(lx, ly)
+                cr.rotate(math.radians(ang_deg))
+                cr.set_source_rgb(*col)
+                cr.new_path()
+                cr.move_to(0, 1.0)
+                cr.curve_to(-4.2, -3.0, -3.2, -9.5, 0, -11.5)
+                cr.curve_to(3.2, -9.5, 4.2, -3.0, 0, 1.0)
+                cr.close_path()
+                cr.fill()
+                cr.restore()
+            cr.set_source_rgb(1.0, 0.84, 0.22)
+            cr.new_path()
+            cr.arc(lx, ly - 1.2, 2.2, 0, 2 * math.pi)
+            cr.fill()
+        elif outfit == "halo":
+            # Lv 8: Radiant temple prabhamandalam halo
+            hx, hy = head_x + 1.0, head_y - 1.0
+            cr.set_source_rgba(1.0, 0.86, 0.34, 0.24)
+            cr.new_path()
+            cr.arc(hx, hy, 22.5, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(0.99, 0.82, 0.24, 0.82)
+            cr.set_line_width(2.0)
+            cr.new_path()
+            cr.arc(hx, hy, 22.5, 0, 2 * math.pi)
+            cr.stroke()
+            cr.set_line_width(1.2)
+            for a in range(12):
+                ang = a * (2 * math.pi / 12)
+                cr.new_path()
+                cr.move_to(hx + math.cos(ang) * 22.5, hy + math.sin(ang) * 22.5)
+                cr.line_to(hx + math.cos(ang) * 25.8, hy + math.sin(ang) * 25.8)
+                cr.stroke()
+        elif outfit == "cape":
+            # Lv 9: Flowing royal saffron-gold silk cape
+            cx, cy = head_x - 10.0, head_y + 15.0
+            cr.set_source_rgb(0.94, 0.50, 0.14)
+            cr.new_path()
+            cr.move_to(cx + 2.0, cy)
+            cr.curve_to(cx - 18.0, cy - 2.0, cx - 34.0, cy + 4.0, cx - 36.0, cy + 16.0)
+            cr.curve_to(cx - 22.0, cy + 18.0, cx - 10.0, cy + 12.0, cx - 2.0, cy + 5.0)
+            cr.close_path()
+            cr.fill_preserve()
+            cr.set_source_rgb(1.0, 0.84, 0.24)
+            cr.set_line_width(1.5)
+            cr.stroke()
+        elif outfit == "crown":
+            # Lv 10: Jeweled golden temple mukutam crown
+            kx, ky = head_x + 1.0, head_y - 15.5
+            cr.set_source_rgb(0.98, 0.78, 0.16)
+            cr.new_path()
+            cr.move_to(kx - 9.0, ky + 3.0)
+            cr.line_to(kx - 10.5, ky - 7.5)
+            cr.line_to(kx - 4.5, ky - 2.5)
+            cr.line_to(kx, ky - 11.5)
+            cr.line_to(kx + 4.5, ky - 2.5)
+            cr.line_to(kx + 10.5, ky - 7.5)
+            cr.line_to(kx + 9.0, ky + 3.0)
+            cr.close_path()
+            cr.fill_preserve()
+            cr.set_source_rgb(0.72, 0.48, 0.06)
+            cr.set_line_width(0.9)
+            cr.stroke()
+            for gx, col in ((-5.5, (0.20, 0.78, 0.56)), (0.0, (0.92, 0.18, 0.26)), (5.5, (0.24, 0.62, 0.96))):
+                cr.set_source_rgb(*col)
+                cr.new_path()
+                cr.arc(kx + gx, ky + 0.2, 1.5, 0, 2 * math.pi)
+                cr.fill()
         cr.restore()
 
     def _draw_night_ambience(self, cr: cairo.Context, pet: PetState) -> None:
@@ -2021,6 +2192,58 @@ class ElephantRenderer:
                 cr.move_to(dx * 0.4, -5)
                 cr.line_to(dx, -5 + dy)
                 cr.stroke()
+        elif food_type == "sugarcane":
+            cr.translate(x, y)
+            cr.rotate(math.radians(-28))
+            _rounded_rect_path(cr, -8.5, -2.5, 17.0, 5.0, 2.2)
+            cr.set_source_rgb(0.46, 0.74, 0.28)
+            cr.fill_preserve()
+            cr.set_source_rgb(0.24, 0.48, 0.14)
+            cr.set_line_width(0.9)
+            cr.stroke()
+            cr.set_line_width(1.2)
+            for node_x in (-3.0, 3.0):
+                cr.new_path()
+                cr.move_to(node_x, -2.6)
+                cr.line_to(node_x, 2.6)
+                cr.stroke()
+            cr.set_source_rgb(0.84, 0.94, 0.62)
+            cr.set_line_width(0.9)
+            cr.new_path()
+            cr.move_to(-7.0, -1.0)
+            cr.line_to(7.0, -1.0)
+            cr.stroke()
+        elif food_type == "modak":
+            cr.translate(x, y + 1.0)
+            cr.set_source_rgb(0.99, 0.93, 0.78)
+            cr.new_path()
+            cr.move_to(0, -8.0)
+            cr.curve_to(6.8, -2.0, 6.8, 5.0, 0, 5.2)
+            cr.curve_to(-6.8, 5.0, -6.8, -2.0, 0, -8.0)
+            cr.close_path()
+            cr.fill_preserve()
+            cr.set_source_rgb(0.78, 0.58, 0.28)
+            cr.set_line_width(0.9)
+            cr.stroke()
+            cr.set_line_width(0.7)
+            for px in (-2.6, 0.0, 2.6):
+                cr.new_path()
+                cr.move_to(0, -7.2)
+                cr.curve_to(px * 0.8, -2.5, px * 1.3, 1.5, px * 1.2, 4.8)
+                cr.stroke()
+        elif food_type == "laddu":
+            _draw_shaded_ellipse(
+                cr, x, y, 5.8, 5.6, (1.0, 0.82, 0.26), (0.96, 0.60, 0.10), (0.76, 0.38, 0.04)
+            )
+            cr.set_source_rgb(0.28, 0.66, 0.24)
+            for ox, oy in ((-1.8, -1.5), (1.8, 0.4), (0.2, 2.1)):
+                cr.new_path()
+                cr.arc(x + ox, y + oy, 0.9, 0, 2 * math.pi)
+                cr.fill()
+            cr.set_source_rgb(1.0, 0.95, 0.76)
+            cr.new_path()
+            cr.arc(x - 1.6, y - 2.0, 1.0, 0, 2 * math.pi)
+            cr.fill()
         cr.restore()
 
     def _draw_toy(self, cr: cairo.Context, pet: PetState) -> None:
@@ -2206,6 +2429,56 @@ class ElephantRenderer:
             cr.restore()
 
     # ------------------------------------------------------------------
+    # 20-20-20 eye-break countdown ring
+    # ------------------------------------------------------------------
+    def _draw_eye_break_ring(
+        self, cr: cairo.Context, pet: PetState, cx: float, cy: float, scale: float
+    ) -> None:
+        total = max(1, pet.eye_break_total_ticks)
+        left = max(0, pet.eye_break_ticks_left)
+        frac = left / total
+        secs_left = int(math.ceil(left / 25.0))
+        radius = 48.0 * scale
+
+        cr.save()
+        cr.set_source_rgba(0.18, 0.78, 0.62, 0.18)
+        cr.set_line_width(max(3.0, 2.4 * scale))
+        cr.new_path()
+        cr.arc(cx, cy + 4.0 * scale, radius, 0, 2 * math.pi)
+        cr.stroke()
+
+        cr.set_source_rgba(0.22, 0.88, 0.68, 0.85)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.new_path()
+        cr.arc(
+            cx,
+            cy + 4.0 * scale,
+            radius,
+            -math.pi / 2.0,
+            -math.pi / 2.0 + frac * 2.0 * math.pi,
+        )
+        cr.stroke()
+
+        label = f"{secs_left}s · 20ft"
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(max(9.5, 5.2 * scale))
+        ext = cr.text_extents(label)
+        pw = ext.width + 12.0
+        ph = ext.height + 8.0
+        px = cx - pw / 2.0
+        py = cy + 4.0 * scale - radius - ph - 4.0
+        if pet.y + py < pet.screen_y + 4.0:
+            py = min(pet.geometry.win_h - ph - 4.0, cy + 4.0 * scale + radius + 4.0)
+        py = max(4.0, py)
+        _rounded_rect_path(cr, px, py, pw, ph, ph / 2.0)
+        cr.set_source_rgba(0.08, 0.24, 0.22, 0.88)
+        cr.fill()
+        cr.set_source_rgb(0.84, 1.0, 0.94)
+        cr.move_to(px + 6.0 - ext.x_bearing, py + (ph - ext.height) / 2.0 - ext.y_bearing)
+        cr.show_text(label)
+        cr.restore()
+
+    # ------------------------------------------------------------------
     # Window-space UI overlays
     # ------------------------------------------------------------------
     def _draw_focus_pill(self, cr: cairo.Context, pet: PetState) -> Rect:
@@ -2229,7 +2502,7 @@ class ElephantRenderer:
         bw = ring_r * 2 + gap + ext.width + dot_gap + pad_x * 2
         bh = max(ring_r * 2 + 8.0, ext.height + 10.0)
         bx = max(4.0, min(geo.win_w - bw - 4.0, geo.origin_x - bw / 2.0))
-        by = max(4.0, geo.origin_y - 38.0 * scale - bh)
+        by, _ = self._place_overlay_y(pet, bh, offset_above=38.0, offset_below=52.0)
 
         _rounded_rect_path(cr, bx, by, bw, bh, bh / 2.0)
         bg = (0.20, 0.24, 0.34, 0.95) if self.hovered_focus_pill else (0.12, 0.14, 0.20, 0.88)
@@ -2280,7 +2553,7 @@ class ElephantRenderer:
         bw = ext.width + pad_x * 2
         bh = ext.height + pad_y * 2
         bx = max(4.0, min(geo.win_w - bw - 4.0, geo.origin_x - bw / 2.0))
-        by = max(4.0, geo.origin_y - 38.0 * scale - bh)
+        by, placed_below = self._place_overlay_y(pet, bh, offset_above=38.0, offset_below=52.0)
         r = min(8.0, bh / 2.2)
 
         _rounded_rect_path(cr, bx + 1.2, by + 2.0, bw, bh, r)
@@ -2296,9 +2569,14 @@ class ElephantRenderer:
 
         ptr_x = max(bx + r + 4.0, min(bx + bw - r - 4.0, geo.origin_x))
         cr.new_path()
-        cr.move_to(ptr_x - 4.5, by + bh - 0.5)
-        cr.line_to(ptr_x, by + bh + 5.5)
-        cr.line_to(ptr_x + 4.5, by + bh - 0.5)
+        if placed_below:
+            cr.move_to(ptr_x - 4.5, by + 0.5)
+            cr.line_to(ptr_x, by - 5.5)
+            cr.line_to(ptr_x + 4.5, by + 0.5)
+        else:
+            cr.move_to(ptr_x - 4.5, by + bh - 0.5)
+            cr.line_to(ptr_x, by + bh + 5.5)
+            cr.line_to(ptr_x + 4.5, by + bh - 0.5)
         cr.close_path()
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.96)
         cr.fill()
@@ -2347,11 +2625,18 @@ class ElephantRenderer:
 
         ptr_x = max(b.x + r + 4.0, min(b.x + b.w - r - 4.0, geo.origin_x))
         cr.new_path()
-        cr.move_to(ptr_x - 5.5, b.y + b.h - 0.5)
-        cr.line_to(ptr_x, b.y + b.h + 6.0)
-        cr.line_to(ptr_x + 5.5, b.y + b.h - 0.5)
+        if layout.placed_below:
+            cr.move_to(ptr_x - 5.5, b.y + 0.5)
+            cr.line_to(ptr_x, b.y - 6.0)
+            cr.line_to(ptr_x + 5.5, b.y + 0.5)
+            ptr_color = (0.22, 0.68, 0.52) if is_break else (0.13, 0.58, 0.90)
+        else:
+            cr.move_to(ptr_x - 5.5, b.y + b.h - 0.5)
+            cr.line_to(ptr_x, b.y + b.h + 6.0)
+            cr.line_to(ptr_x + 5.5, b.y + b.h - 0.5)
+            ptr_color = (0.14, 0.52, 0.40) if is_break else (0.08, 0.44, 0.76)
         cr.close_path()
-        cr.set_source_rgba(*(0.14, 0.52, 0.40) if is_break else (0.08, 0.44, 0.76), 0.96)
+        cr.set_source_rgba(*ptr_color, 0.96)
         cr.fill()
 
         font_sz = max(10.0, 6.1 * scale)
@@ -2677,7 +2962,7 @@ class ElephantRenderer:
         pw = m_ext.width + 10.0 + btn_w + 14.0
         ph = btn_h + 10.0
         px = max(4.0, min(geo.win_w - pw - 4.0, geo.origin_x - pw / 2.0))
-        py = max(4.0, geo.origin_y - 40.5 * scale - ph)
+        py, _ = self._place_overlay_y(pet, ph, offset_above=40.5, offset_below=52.0)
 
         _rounded_rect_path(cr, px, py, pw, ph, ph / 2.0)
         cr.set_source_rgba(0.12, 0.16, 0.22, 0.93)
@@ -2724,7 +3009,7 @@ class ElephantRenderer:
         pw = max(m_ext.width, btn_w) + 18.0
         ph = m_ext.height + btn_h + 18.0
         px = max(4.0, min(geo.win_w - pw - 4.0, geo.origin_x - pw / 2.0))
-        py = max(4.0, geo.origin_y - 37.0 * scale - ph)
+        py, _ = self._place_overlay_y(pet, ph, offset_above=37.0, offset_below=52.0)
 
         _rounded_rect_path(cr, px + 1.2, py + 2.0, pw, ph, 10.0)
         cr.set_source_rgba(0, 0, 0, 0.22)

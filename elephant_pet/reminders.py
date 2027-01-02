@@ -88,18 +88,26 @@ class WaterReminderController:
             return None
 
         now_ts = self._clock()
-        if self.snooze_until > 0.0:
-            if now_ts >= self.snooze_until:
-                self.snooze_until = 0.0
-                return self.KIND_WATER
-            return None
-
         now = self._localtime_fn()
         slot = (now.tm_hour, now.tm_min)
+        water_elapsed = (
+            self.config.water_schedule_elapsed_min(now.tm_hour, now.tm_min)
+            if self.config.water_schedule_enabled
+            else now.tm_min
+        )
 
-        if self.config.reminders_enabled:
+        if self.snooze_until > 0.0:
+            if now_ts >= self.snooze_until and (
+                not self.config.water_schedule_enabled or water_elapsed is not None
+            ):
+                self.snooze_until = 0.0
+                return self.KIND_WATER
+            if now_ts < self.snooze_until:
+                return None
+
+        if self.config.reminders_enabled and water_elapsed is not None:
             interval = max(1, int(self.config.reminder_interval_min))
-            if now.tm_min % interval == 0 and slot != self.last_water_slot:
+            if water_elapsed % interval == 0 and slot != self.last_water_slot:
                 self.last_water_slot = slot
                 return self.KIND_WATER
 
@@ -125,7 +133,8 @@ class WaterReminderController:
         self.snooze_until = 0.0
         self.prompt_active = True
         self.prompt_kind = kind
-        self.prompt_ticks_left = max(1, int(duration_ticks))
+        # 0 means persistent: stay visible until the user clicks Drank / Done / Snooze / Later.
+        self.prompt_ticks_left = max(0, int(duration_ticks))
 
         if kind == self.KIND_BREAK:
             if self.config.custom_break_message:
@@ -154,7 +163,7 @@ class WaterReminderController:
             )
 
     def tick_prompt(self, sleeping: bool) -> bool:
-        if not self.prompt_active or sleeping:
+        if not self.prompt_active or sleeping or self.prompt_ticks_left <= 0:
             return False
         self.prompt_ticks_left -= 1
         if self.prompt_ticks_left <= 0:
@@ -218,16 +227,18 @@ class WaterReminderController:
     def progress_label(self) -> str:
         self.check_date_rollover()
         streak = self.config.current_streak(self._today_fn())
-        base = f"{self.config.water_count_today} / {self.config.daily_water_goal} cups"
+        vol = self.config.format_volume_ml(self.config.water_count_today)
+        base = f"{self.config.water_count_today} / {self.config.daily_water_goal} cups ({vol})"
         return f"{base} · {streak}d streak" if streak >= 2 else base
 
     def weekly_summary_text(self) -> str:
         s = self.config.weekly_summary(self._today_fn())
+        vol = self.config.format_volume_ml(int(s["total_cups"]))
         return (
-            f"7-day total: {s['total_cups']} cups "
+            f"7-day total: {s['total_cups']} cups / {vol} "
             f"(avg {s['avg_cups']}/day), "
             f"goal hit {s['days_hit_goal']}/7 days, "
-            f"streak: {s['streak']}d"
+            f"streak: {s['streak']}d (best {s['best_streak']}d)"
         )
 
     def send_weekly_summary(self, force: bool = False) -> bool:

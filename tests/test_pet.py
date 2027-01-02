@@ -351,11 +351,106 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         wps_zero = geo.compute_waypoints(1920, 1080, margin=8, bottom_margin=0)
         self.assertEqual(wps_zero[0][1] - wps_dock[0][1], 52)
 
-        # Magnetic edge snap
+        # Magnetic corner snap + always docking to the nearest of all 4 edges
         sx, sy = geo.snap_to_screen_edges(
             wps_dock[0][0] - 10, wps_dock[0][1] - 10, 1920, 1080, edge_margin=8, bottom_margin=52
         )
         self.assertEqual((sx, sy), wps_dock[0])
+
+        min_x, max_y = wps_dock[1]
+        max_x, min_y = wps_dock[3]
+        self.assertEqual(
+            geo.snap_to_screen_edges(1126, 478, 1708, 960, edge_margin=8, bottom_margin=52, force_nearest=True)[1],
+            geo.compute_waypoints(1708, 960, margin=8, bottom_margin=52)[0][1],
+        )
+        self.assertEqual(
+            geo.snap_to_screen_edges(max_x - 80, 400, 1920, 1080, edge_margin=8, bottom_margin=52, force_nearest=True),
+            (max_x, 400),
+        )
+        self.assertEqual(
+            geo.snap_to_screen_edges(min_x + 80, 400, 1920, 1080, edge_margin=8, bottom_margin=52, force_nearest=True),
+            (min_x, 400),
+        )
+        self.assertEqual(
+            geo.snap_to_screen_edges(800, min_y + 80, 1920, 1080, edge_margin=8, bottom_margin=52, force_nearest=True),
+            (800, min_y),
+        )
+
+        # Default config always starts at Home (bottom-right corner)
+        cfg_default = PetConfig(edge_margin=8, bottom_margin=52, snap_to_edges=True)
+        pet_default = PetState(cfg_default, geo, 1708, 960)
+        self.assertEqual((pet_default.x, pet_default.y), pet_default.home)
+        self.assertEqual((pet_default.x, pet_default.y), (1468.0, 670.0))
+
+        # Boot display-scale race (1366x768 -> 1708x960 at 1.25x) keeps Home pinned to bottom-right
+        pet_boot = PetState(cfg_default, geo, 1366, 768)
+        self.assertEqual((pet_boot.x, pet_boot.y), (1126.0, 478.0))
+        pet_boot.update_geometry(geo, 1708, 960)
+        self.assertEqual((pet_boot.x, pet_boot.y), (1468.0, 670.0))
+
+        # Docked on right edge stays pinned to right edge when screen resizes
+        pet_boot.x, pet_boot.y = 1468.0, 320.0
+        pet_boot.update_geometry(geo, 1920, 1080)
+        self.assertEqual((pet_boot.x, pet_boot.y), (pet_boot.home[0], 320.0))
+
+        # Restoring a mid-screen saved position docks to nearest edge when snap_to_edges=True
+        cfg_mid = PetConfig(remember_position=True, last_x=1126, last_y=478, edge_margin=8, bottom_margin=52, snap_to_edges=True)
+        pet_mid = PetState(cfg_mid, geo, 1708, 960)
+        self.assertEqual((pet_mid.x, pet_mid.y), (1126.0, 670.0))
+
+        # Dropping mid-screen on right side docks cleanly to the right edge
+        pet_mid.begin_drag()
+        pet_mid.x, pet_mid.y = 1400.0, 350.0
+        pet_mid.end_drag()
+        self.assertEqual((pet_mid.x, pet_mid.y), (1468.0, 350.0))
+
+        # Notifications/overlays flip below the elephant & stay onscreen when walking on the top edge
+        pet_top = PetState(PetConfig(edge_margin=8, bottom_margin=52, onboarding_done=True), geo, 1708, 960)
+        pet_top.onboarding_step = None
+        pet_top.x, pet_top.y = pet_top.walk_waypoints[2]  # top-left (-44, -64)
+        top_renderer = ElephantRenderer()
+        top_surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, geo.win_w, geo.win_h)
+        top_cr = cairo.Context(top_surf)
+        pet_top.start_water_reminder(notify=False)
+        top_renderer.draw(top_cr, pet_top)
+        rem_top = top_renderer.last_reminder_layout
+        self.assertIsNotNone(rem_top)
+        assert rem_top is not None
+        self.assertTrue(rem_top.placed_below)
+        self.assertGreaterEqual(pet_top.y + rem_top.bubble_rect.y, 4.0)
+        self.assertLessEqual(rem_top.bubble_rect.y + rem_top.bubble_rect.h, geo.win_h)
+        # Normal bottom-right position still draws above the elephant
+        pet_bot = PetState(PetConfig(edge_margin=8, bottom_margin=52, onboarding_done=True), geo, 1708, 960)
+        pet_bot.onboarding_step = None
+        pet_bot.start_water_reminder(notify=False)
+        top_renderer.draw(top_cr, pet_bot)
+        rem_bot = top_renderer.last_reminder_layout
+        self.assertIsNotNone(rem_bot)
+        assert rem_bot is not None
+        self.assertFalse(rem_bot.placed_below)
+        # Undo, tour, focus pill, and quick bar also stay inside screen bounds at top edge
+        pet_top.reminders.dismiss()
+        pet_top.undo_ticks_left = 40
+        top_renderer.draw(top_cr, pet_top)
+        assert top_renderer.last_undo_layout is not None
+        self.assertGreaterEqual(pet_top.y + top_renderer.last_undo_layout.pill_rect.y, 4.0)
+        pet_top.undo_ticks_left = 0
+        pet_top.onboarding_step = 0
+        top_renderer.draw(top_cr, pet_top)
+        assert top_renderer.last_tour_layout is not None
+        self.assertGreaterEqual(pet_top.y + top_renderer.last_tour_layout.pill_rect.y, 4.0)
+        pet_top.onboarding_step = None
+        pet_top.config.quick_bar_enabled = True
+        pet_top.hover_alpha = 1.0
+        top_renderer.draw(top_cr, pet_top)
+        assert top_renderer.last_quick_bar_layout is not None
+        self.assertGreaterEqual(pet_top.y + top_renderer.last_quick_bar_layout.bar_rect.y, 4.0)
+        pet_top.config.quick_bar_enabled = False
+        pet_top.start_focus(25)
+        pet_top.reaction_text = None
+        top_renderer.draw(top_cr, pet_top)
+        assert top_renderer.last_focus_pill_rect is not None
+        self.assertGreaterEqual(pet_top.y + top_renderer.last_focus_pill_rect.y, 4.0)
 
         # Opacity & Ghost Mode
         pet.config.opacity = 0.8
@@ -685,10 +780,17 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         self.assertEqual(pet.state, STATE_WALK)
         self.assertTrue(pet.auto_walking)
 
-        # 4. Reminder timeout resumes walking automatically
+        # 4. Reminder persists by default without auto-expiring until user responds
         pet.start_water_reminder(notify=False)
+        for _ in range(1000):
+            pet.tick()
+        self.assertTrue(pet.reminders.prompt_active)
+        self.assertEqual(pet.state, STATE_STAND)
+
+        # Explicit finite timeout still resumes walking automatically
         pet.reminders.prompt_ticks_left = 1
         pet.tick()
+        self.assertFalse(pet.reminders.prompt_active)
         self.assertEqual(pet.state, STATE_WALK)
 
         # 5. Sitting (not walking) -> reminder -> Drank stays sitting
@@ -708,6 +810,250 @@ class ReminderFocusAndStateTests(unittest.TestCase):
         for _ in range(25):
             pet.tick()
         self.assertLess(pet.facing_angle, 0.1)
+        pet.confirm_reminder()
+
+        # 7. Sleep -> wake resumes walking
+        pet.start_walk()
+        pet.sleep()
+        self.assertEqual(pet.state, STATE_SLEEP)
+        pet.wake_up()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 8. Stacked interruption: sleep -> reminder wakes -> answer reminder -> resumes walking
+        pet.sleep()
+        pet.start_water_reminder(notify=False)
+        self.assertEqual(pet.state, STATE_STAND)
+        pet.confirm_reminder()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 9. Gesture, feeding, and toy pause walking and resume when finished
+        pet.trigger_action("wave", ticks=3)
+        self.assertEqual(pet.state, STATE_STAND)
+        for _ in range(3):
+            pet.tick()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        pet.start_feeding("apple")
+        pet.action_ticks_left = 1
+        pet.tick()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        pet.toss_toy("ball")
+        pet.action_ticks_left = 1
+        pet.tick()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 10. Focus timer start -> stop resumes walking
+        pet.start_focus(25, FocusTimer.MODE_FOCUS)
+        self.assertEqual(pet.state, STATE_SIT)
+        pet.stop_focus()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 11. Drag & drop while walking resumes patrolling from new edge
+        pet.begin_drag()
+        pet.x, pet.y = 1400.0, 350.0
+        pet.end_drag()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 12. Fetch while walking resumes patrolling after finishing
+        pet.start_fetch(400.0, 400.0)
+        pet.finish_fetch()
+        self.assertEqual(pet.state, STATE_WALK)
+        self.assertTrue(pet.auto_walking)
+
+        # 13. Explicit Stand / Sit permanently stops walking
+        pet.stand()
+        self.assertEqual(pet.state, STATE_STAND)
+        self.assertFalse(pet.auto_walking)
+        pet.sleep()
+        pet.wake_up()
+        self.assertEqual(pet.state, STATE_STAND)
+        self.assertFalse(pet.auto_walking)
+
+    def test_battery_status_and_track_awareness(self) -> None:
+        from elephant_pet.idle_media import query_battery_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bat = os.path.join(tmp, "BAT0")
+            os.makedirs(bat)
+            with open(os.path.join(bat, "capacity"), "w", encoding="utf-8") as fh:
+                fh.write("15\n")
+            with open(os.path.join(bat, "status"), "w", encoding="utf-8") as fh:
+                fh.write("Discharging\n")
+            self.assertEqual(query_battery_status(tmp), (15, False))
+            self.assertEqual(query_battery_status(os.path.join(tmp, "missing")), (None, None))
+
+        pet = self._make_pet()
+        pet.onboarding_step = None
+        # Track change triggers reaction once
+        pet.update_environment(idle_ms=0, music_playing=True, music_track="Lo-fi Rain Beats")
+        self.assertTrue(pet.music_bobbing)
+        self.assertIn("Now:", pet.reaction_text or "")
+        pet.reaction = None
+        pet.reaction_text = None
+        pet.update_environment(idle_ms=0, music_playing=True, music_track="Lo-fi Rain Beats")
+        self.assertIsNone(pet.reaction_text)
+
+        # Low battery edge-triggers yawn once; charging triggers happy sparkle
+        pet.update_environment(idle_ms=0, music_playing=False, battery_percent=18, battery_charging=False)
+        self.assertEqual(pet.action, "yawn")
+        self.assertIn("Low battery", pet.reaction_text or "")
+        pet.action = None
+        pet.reaction = None
+        pet.reaction_text = None
+        pet.update_environment(idle_ms=0, music_playing=False, battery_percent=17, battery_charging=False)
+        self.assertIsNone(pet.action)
+        pet.update_environment(idle_ms=0, music_playing=False, battery_percent=19, battery_charging=True)
+        self.assertIn("Charging", pet.reaction_text or "")
+
+    def test_levels_4_to_10_outfits_treats_and_tricks(self) -> None:
+        from elephant_pet.config import xp_threshold_for_level
+        from elephant_pet.constants import (
+            FOOD_XP,
+            OUTFIT_UNLOCK_LEVEL,
+            VALID_OUTFITS,
+        )
+
+        cfg = PetConfig()
+        for outfit, req_lv in OUTFIT_UNLOCK_LEVEL.items():
+            cfg.pet_xp = max(0, xp_threshold_for_level(req_lv) - 1)
+            self.assertFalse(cfg.is_outfit_unlocked(outfit), f"{outfit} should be locked below Lv {req_lv}")
+            cfg.pet_xp = xp_threshold_for_level(req_lv)
+            self.assertTrue(cfg.is_outfit_unlocked(outfit), f"{outfit} should unlock at Lv {req_lv}")
+
+        # Traditional treats give bonus XP & petals
+        pet = self._make_pet()
+        pet.onboarding_step = None
+        before_xp = pet.config.pet_xp
+        self.assertTrue(pet.start_feeding("modak"))
+        self.assertEqual(pet.config.pet_xp - before_xp, FOOD_XP["modak"])
+        self.assertGreater(len(pet.petals), 0)
+
+        # Namaskaram greeting & spin trick
+        pet.action = None
+        pet.greet_on_start()
+        self.assertEqual(pet.action, "namaskaram")
+        self.assertIn("Namaskaram", pet.reaction_text or "")
+        pet.action = None
+        self.assertTrue(pet.trigger_action("spin"))
+        self.assertEqual(pet.action, "spin")
+
+        # Render all outfits, foods, namaskaram, spin & 20-20-20 ring without error
+        renderer = ElephantRenderer()
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, pet.geometry.win_w, pet.geometry.win_h)
+        cr = cairo.Context(surf)
+        pet.config.pet_xp = xp_threshold_for_level(10)
+        pet.config.pet_style = "vector"
+        for outfit in VALID_OUTFITS:
+            pet.config.outfit = outfit
+            renderer.draw(cr, pet)
+        for food in FOOD_TYPES:
+            pet.start_feeding(food)
+            renderer.draw(cr, pet)
+        pet.start_eye_break(20)
+        for style in ("vector", "photo"):
+            pet.config.pet_style = style
+            pet.trigger_action("namaskaram")
+            renderer.draw(cr, pet)
+            pet.trigger_action("spin")
+            renderer.draw(cr, pet)
+
+    def test_post_focus_nudge_eye_break_and_ml_stats(self) -> None:
+        now = [100.0]
+        focus = FocusTimer(clock=lambda: now[0])
+        cfg = PetConfig(
+            daily_water_goal=4,
+            cup_size_ml=250,
+            post_focus_water_nudge=True,
+            water_date="2026-12-31",
+            water_count_today=3,
+            water_history={
+                "2026-12-29": 4,
+                "2026-12-30": 4,
+                "2026-12-25": 4,
+                "2026-12-26": 1,
+            },
+        )
+        reminders = WaterReminderController(cfg, today_fn=lambda: "2026-12-31")
+        pet = PetState(
+            config=cfg,
+            geometry=PetGeometry(scale=2.0),
+            screen_w=1920,
+            screen_h=1080,
+            reminders=reminders,
+            focus=focus,
+            rng=random.Random(11),
+        )
+        pet.onboarding_step = None
+
+        # Focus completion logs lifetime minutes & nudges water
+        pet.start_focus(25, FocusTimer.MODE_FOCUS)
+        now[0] += 25 * 60 + 1
+        pet.tick()
+        self.assertEqual(cfg.lifetime_focus_minutes, 25)
+        self.assertTrue(reminders.prompt_active)
+        self.assertEqual(reminders.text, "Focus done! Sip water?")
+
+        # Confirming water hits 3-day streak milestone & updates ml volume stats
+        count, goal, hit_goal = pet.confirm_drank_water()
+        self.assertTrue(hit_goal)
+        self.assertEqual((count, goal), (4, 4))
+        self.assertIn("3d streak!", pet.reaction_text or "")
+        self.assertEqual(cfg.format_volume_ml(4), "1 L")
+        self.assertEqual(cfg.format_volume_ml(3), "750 ml")
+        self.assertEqual(cfg.best_streak(), 3)
+        self.assertEqual(cfg.lifetime_cups(), 17)
+        self.assertIn("1 L", reminders.progress_label())
+
+        # Break confirmation starts 20-20-20 ring and finishes cleanly
+        reminders.trigger(notify=False, kind=WaterReminderController.KIND_BREAK)
+        pet.confirm_reminder()
+        self.assertEqual(pet.eye_break_ticks_left, 500)
+        for _ in range(500):
+            pet.tick()
+        self.assertEqual(pet.eye_break_ticks_left, 0)
+        self.assertEqual(pet.reaction_text, "Eyes refreshed!")
+
+    def test_water_schedule_6_cups_per_litre_and_lunch_break(self) -> None:
+        cfg = PetConfig()
+        self.assertEqual(cfg.daily_water_goal, 18)
+        self.assertEqual(cfg.cup_size_ml, 167)
+        self.assertEqual(cfg.reminder_interval_min, 27)
+        self.assertEqual(cfg.active_water_minutes(), 480)
+        self.assertEqual(cfg.recommended_water_interval_min(), 27)
+        self.assertEqual(cfg.format_volume_ml(3), "500 ml")
+        self.assertEqual(cfg.format_volume_ml(6), "1 L")
+        self.assertEqual(cfg.format_volume_ml(15), "2.5 L")
+        self.assertEqual(cfg.format_volume_ml(18), "3 L")
+
+        # Count exact reminder slots across the full day (10:00–19:00, lunch 13:00–14:00)
+        fake_time = [time.struct_time((2027, 1, 2, 0, 0, 0, 5, 2, 0))]
+        rem = WaterReminderController(
+            cfg,
+            clock=lambda: 1000.0,
+            localtime_fn=lambda: fake_time[0],
+            today_fn=lambda: "2027-01-02",
+        )
+        fired: list[str] = []
+        for h in range(24):
+            for m in range(60):
+                fake_time[0] = time.struct_time((2027, 1, 2, h, m, 0, 5, 2, 0))
+                if rem.poll_due_kind(busy=False, sleeping=False) == WaterReminderController.KIND_WATER:
+                    fired.append(f"{h:02d}:{m:02d}")
+        expected = [
+            "10:00", "10:27", "10:54", "11:21", "11:48", "12:15", "12:42",
+            "14:09", "14:36", "15:03", "15:30", "15:57", "16:24", "16:51",
+            "17:18", "17:45", "18:12", "18:39",
+        ]
+        self.assertEqual(fired, expected)
+        self.assertEqual(len(fired), 18)
 
 
 if __name__ == "__main__":
